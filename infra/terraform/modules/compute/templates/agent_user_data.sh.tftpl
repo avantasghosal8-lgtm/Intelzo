@@ -1,0 +1,30 @@
+#!/bin/bash
+# Rendered by Terraform (modules/compute/main.tf's aws_launch_template) —
+# one AI/agent worker container per instance; the ASG (main.tf) is what
+# scales the instance count, not this script.
+set -euo pipefail
+
+apt-get update -y
+apt-get install -y docker.io awscli jq
+systemctl enable --now docker
+
+app_secrets_json=$(aws secretsmanager get-secret-value --region ${aws_region} --secret-id ${app_secrets_arn} --query SecretString --output text)
+sarvam_api_key=$(echo "$app_secrets_json" | jq -r .sarvam_api_key)
+service_token=$(echo "$app_secrets_json" | jq -r .service_token)
+livekit_api_key=$(echo "$app_secrets_json" | jq -r .livekit_api_key)
+livekit_api_secret=$(echo "$app_secrets_json" | jq -r .livekit_api_secret)
+
+aws ecr get-login-password --region ${aws_region} | docker login --username AWS --password-stdin "$(echo ${ecr_agent_image} | cut -d/ -f1)"
+docker pull ${ecr_agent_image}:latest
+
+docker run -d --name intelzo-agent --restart unless-stopped \
+  -e SARVAM_API_KEY="$sarvam_api_key" \
+  -e SERVICE_TOKEN="$service_token" \
+  -e LIVEKIT_API_KEY="$livekit_api_key" \
+  -e LIVEKIT_API_SECRET="$livekit_api_secret" \
+  -e BACKEND_URL="${backend_url}" \
+  -e OBJECT_STORAGE_BUCKET="${s3_bucket}" \
+  -e OBJECT_STORAGE_REGION="${aws_region}" \
+  -e LIVEKIT_URL="${livekit_url}" \
+  -e OTEL_EXPORTER_OTLP_ENDPOINT="${otel_exporter_otlp_endpoint}" \
+  ${ecr_agent_image}:latest

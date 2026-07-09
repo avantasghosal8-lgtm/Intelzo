@@ -1,0 +1,41 @@
+name: Terraform CI
+
+# Phase 6 — keeps infra/terraform honest without ever touching a real AWS
+# account: `fmt -check` + `validate` only (terraform init needs no
+# credentials, just downloads provider plugins). No `plan`/`apply` — this
+# repo has no AWS account/credentials, by explicit user decision (see
+# HANDOVER.md/TODO.md); applying is the user's own action on their own
+# timeline once they're ready, not something CI does automatically.
+
+on:
+  push:
+    branches: [main]
+    paths: ["infra/terraform/**", ".github/workflows/terraform-ci.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["infra/terraform/**", ".github/workflows/terraform-ci.yml"]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        environment: [dev, stage, prod]
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: terraform fmt -check (repo-wide)
+        run: terraform fmt -check -recursive infra/terraform
+
+      - name: terraform init (no backend, no credentials needed)
+        working-directory: infra/terraform/environments/${{ matrix.environment }}
+        run: terraform init -backend=false
+
+      - name: terraform validate
+        working-directory: infra/terraform/environments/${{ matrix.environment }}
+        run: terraform validate

@@ -1,0 +1,50 @@
+# Phase 6 (document/Phases/phase-6-observability-security-and-scale.md §4:
+# "dependency and container scanning (Dependabot + Trivy in CI)"). One entry
+# per Python/Node package in the repo — `uv.lock`/`package-lock.json` are
+# each independently versioned, so a bump in one shouldn't wait on another.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/Backend/api"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "uv"
+    directory: "/AI/agent"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "uv"
+    directory: "/AI/providers"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "uv"
+    directory: "/AI/services/telephony-gateway"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "uv"
+    directory: "/packages/schemas"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "uv"
+    directory: "/packages/flow-engine"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "npm"
+    directory: "/UI/portal"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "npm"
+    directory: "/UI/embed"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

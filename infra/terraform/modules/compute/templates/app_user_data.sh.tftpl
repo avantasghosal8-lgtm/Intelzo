@@ -1,0 +1,108 @@
+#!/bin/bash
+# Rendered by Terraform (modules/compute/main.tf's templatefile() call) —
+# the interpolated placeholders below are substituted at `terraform apply`
+# time with real resource values (ECR image URIs, DB endpoint, secret
+# ARNs); nothing here is a secret value itself, only ARNs the instance role
+# is allowed to read at boot (see modules/iam).
+set -euo pipefail
+
+apt-get update -y
+apt-get install -y docker.io docker-compose-plugin awscli jq
+systemctl enable --now docker
+
+mkdir -p /opt/intelzo
+cd /opt/intelzo
+
+# --- Fetch secrets at boot (never baked into the AMI/user_data itself) ---
+db_secret_json=$(aws secretsmanager get-secret-value --region ${aws_region} --secret-id ${db_secret_arn} --query SecretString --output text)
+db_username=$(echo "$db_secret_json" | jq -r .username)
+db_password=$(echo "$db_secret_json" | jq -r .password)
+
+app_secrets_json=$(aws secretsmanager get-secret-value --region ${aws_region} --secret-id ${app_secrets_arn} --query SecretString --output text)
+jwt_secret=$(echo "$app_secrets_json" | jq -r .jwt_secret)
+service_token=$(echo "$app_secrets_json" | jq -r .service_token)
+sarvam_api_key=$(echo "$app_secrets_json" | jq -r .sarvam_api_key)
+plivo_auth_id=$(echo "$app_secrets_json" | jq -r .plivo_auth_id)
+plivo_auth_token=$(echo "$app_secrets_json" | jq -r .plivo_auth_token)
+credentials_encryption_key=$(echo "$app_secrets_json" | jq -r .credentials_encryption_key)
+livekit_api_key=$(echo "$app_secrets_json" | jq -r .livekit_api_key)
+livekit_api_secret=$(echo "$app_secrets_json" | jq -r .livekit_api_secret)
+
+# --- .env consumed by every container below (docker compose --env-file) ---
+cat > /opt/intelzo/.env <<ENV_EOF
+DATABASE_URL_OWNER=postgresql+asyncpg://$db_username:$db_password@${db_endpoint}/${db_name}
+DATABASE_URL=postgresql+asyncpg://app_user:app_user_dev_only@${db_endpoint}/${db_name}
+DATABASE_URL_SYNC=postgresql+psycopg2://$db_username:$db_password@${db_endpoint}/${db_name}
+DATABASE_URL_SERVICE=postgresql+asyncpg://service_user:service_user_dev_only@${db_endpoint}/${db_name}
+REDIS_URL=redis://redis:6379/0
+JWT_SECRET=$jwt_secret
+SERVICE_TOKEN=$service_token
+SARVAM_API_KEY=$sarvam_api_key
+PLIVO_AUTH_ID=$plivo_auth_id
+PLIVO_AUTH_TOKEN=$plivo_auth_token
+CREDENTIALS_ENCRYPTION_KEY=$credentials_encryption_key
+LIVEKIT_URL=${livekit_url}
+LIVEKIT_API_KEY=$livekit_api_key
+LIVEKIT_API_SECRET=$livekit_api_secret
+OBJECT_STORAGE_BUCKET=${s3_bucket}
+OBJECT_STORAGE_REGION=${aws_region}
+BACKEND_URL=http://backend:8000
+TELEPHONY_GATEWAY_BASE_URL=${telephony_gateway_base_url}
+OTEL_EXPORTER_OTLP_ENDPOINT=${otel_exporter_otlp_endpoint}
+ENV_EOF
+# NOTE: app_user/service_user passwords above are still the docker-compose
+# dev defaults (Backend/api/app/settings.py's own defaults) — Alembic's
+# initial migration creates those two roles with those exact hardcoded
+# passwords (b95a305d3ca1_initial_schema_with_rls.py). Rotate them for a
+# real deployment by editing that migration before first apply, or via a
+# follow-up ALTER ROLE + updating this .env — not automated by this
+# script today, flagged here rather than silently left as a dev default.
+
+aws ecr get-login-password --region ${aws_region} | docker login --username AWS --password-stdin "$(echo ${ecr_backend_image} | cut -d/ -f1)"
+
+cat > /opt/intelzo/docker-compose.yml <<COMPOSE_EOF
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+
+  backend:
+    image: ${ecr_backend_image}:latest
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      - redis
+
+  portal:
+    image: ${ecr_portal_image}:latest
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: "http://backend:8000"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+  telephony-gateway:
+    image: ${ecr_telephony_image}:latest
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8100:8100"
+    depends_on:
+      - backend
+
+volumes:
+  redis-data:
+COMPOSE_EOF
+
+docker compose -f /opt/intelzo/docker-compose.yml --env-file /opt/intelzo/.env up -d
+
+# Alembic migrations run once, on the app instance, against the real DB —
+# using the same backend image so app/ and alembic/ are guaranteed in sync.
+docker compose -f /opt/intelzo/docker-compose.yml --env-file /opt/intelzo/.env run --rm backend \
+  sh -c "cd /app && alembic upgrade head"

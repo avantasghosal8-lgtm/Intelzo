@@ -1,0 +1,28 @@
+# OTel Collector, self-hosted (Phase 6 §3 — Backend/api's own doc text
+# suggests "Grafana Tempo if we prefer self-hosted" as the alternative to
+# AWS X-Ray; this is that alternative, made real). Receives OTLP gRPC from
+# Backend/api, AI/agent (both configured via OTEL_EXPORTER_OTLP_ENDPOINT,
+# blank/unset means neither exports anything — see each service's
+# app/tracing.py or intelzo_providers/tracing.py) and forwards to Tempo.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  batch: {}
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/tempo]

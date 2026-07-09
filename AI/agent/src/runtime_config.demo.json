@@ -1,0 +1,14 @@
+{
+  "tenant_id": "t_demo",
+  "endpoint_id": "web_default",
+  "tenant_name": "Demo Clinic",
+  "language": "hi-IN",
+  "stt": { "provider": "sarvam", "params": { "model": "saarika:v2.5" } },
+  "llm": { "provider": "sarvam", "params": { "model": "sarvam-30b", "temperature": 0.4 } },
+  "tts": { "provider": "sarvam", "params": { "model": "bulbul:v2", "speaker": "anushka" } },
+  "flow": {
+    "type": "prompt",
+    "system_prompt": "You are the receptionist for a small Indian clinic. Greet callers warmly, answer basic questions about hours and services, and offer to take a message if you cannot help. Keep replies to one or two short sentences, suitable for being read aloud.",
+    "greeting": "नमस्ते! मैं क्लिनिक की रिसेप्शनिस्ट हूं। मैं आपकी कैसे मदद कर सकती हूं?"
+  }
+}

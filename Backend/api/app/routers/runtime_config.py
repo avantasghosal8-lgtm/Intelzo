@@ -1,0 +1,120 @@
+"""GET /runtime-config — the hot path the agent hits at the start of every
+call (document/Phases/phase-2-multitenant-backend.md §4). Replaces the
+Milestone-A in-memory DEMO_CONFIGS stub (app/demo_data.py, now unused by
+this route — kept only as the shape reference / removed once the seed
+script exists).
+
+Resolution genuinely can't go through the usual tenant_session/get_db path:
+that requires already knowing the tenant, and the whole point of this
+endpoint is resolving *which* tenant a `telephony_endpoints.address` belongs
+to. Same situation as login (auth.py) — uses the owner role for this one
+cross-tenant lookup, same justification.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, HTTPException, Query
+from sqlalchemy import select
+
+from .. import billing
+from ..db import owner_session
+from ..metrics import runtime_config_cache_lookups_total
+from ..models import CallFlow, Tenant, TelephonyEndpoint, VoiceConfig
+from ..redis_client import redis
+from ..tracing import tracer
+from intelzo_schemas import ProviderConfig, RuntimeConfig
+
+router = APIRouter(tags=["runtime-config"])
+
+_CACHE_TTL_SECONDS = 60
+
+
+@router.get("/runtime-config", response_model=RuntimeConfig)
+async def get_runtime_config(
+    entry_point: str = Query(...), tenant_id: uuid.UUID | None = Query(None)
+) -> RuntimeConfig:
+    with tracer.start_as_current_span("runtime-config") as span:
+        cache_key = f"rc:{entry_point}"
+        cached = await redis.get(cache_key)
+        if cached is not None:
+            span.set_attribute("cache", "hit")
+            runtime_config_cache_lookups_total.labels(result="hit").inc()
+            cfg = RuntimeConfig.model_validate_json(cached)
+            if tenant_id is not None and cfg.tenant_id != str(tenant_id):
+                raise HTTPException(status_code=404, detail="unknown entry_point for this tenant_id")
+            # Phase 5 (document/Phases/phase-5-usage-billing-and-costs.md §3/§4):
+            # checked *before* returning a cached config, not only on a cache
+            # miss — a tenant crossing the plan's hard limit mid-cache-window
+            # must still be blocked on their very next call, not just once this
+            # 60s config cache happens to expire. This is its own Redis-only
+            # read on the common (cache-hit) path, so it doesn't reintroduce a
+            # Postgres round trip to the hot path it's guarding.
+            await billing.check_plan_enforcement(cfg.tenant_id)
+            return cfg
+
+        span.set_attribute("cache", "miss")
+        runtime_config_cache_lookups_total.labels(result="miss").inc()
+        cfg = await _resolve(entry_point, tenant_id)
+        await billing.check_plan_enforcement(cfg.tenant_id)
+        await redis.set(cache_key, cfg.model_dump_json(), ex=_CACHE_TTL_SECONDS)
+        return cfg
+
+
+async def invalidate_runtime_config_cache(entry_point: str) -> None:
+    """Called by the CRUD routers on any write that could change a resolved
+    config (voice_config/call_flow/endpoint edits, flow publish) — phase-2
+    doc §4: "Cached in Redis 60s ... invalidated on any config write.\""""
+    await redis.delete(f"rc:{entry_point}")
+
+
+async def _resolve(entry_point: str, tenant_id: uuid.UUID | None) -> RuntimeConfig:
+    async with owner_session() as db:
+        result = await db.execute(
+            select(TelephonyEndpoint).where(TelephonyEndpoint.address == entry_point)
+        )
+        endpoint = result.scalar_one_or_none()
+        # `tenant_id` is a defense-in-depth check for the callers who already
+        # know it (the embed widget: /embed-tokens already resolved the
+        # tenant server-side before minting a token for this exact entry_point)
+        # — an intentional mismatch there means something is inconsistent,
+        # not just "unknown". PSTN callers (the telephony gateway) genuinely
+        # don't know the tenant a priori — that's the whole point of
+        # `address` being the routing key (phase-4 doc §4) — so they omit it
+        # and resolution falls back to `address` alone, which is already
+        # enforced globally unique (phase-2 doc §3).
+        if (
+            endpoint is None
+            or endpoint.status != "active"
+            or (tenant_id is not None and endpoint.tenant_id != tenant_id)
+        ):
+            raise HTTPException(status_code=404, detail="unknown entry_point")
+        tenant_id = endpoint.tenant_id
+
+        voice_config = await db.get(VoiceConfig, endpoint.voice_config_id)
+        call_flow = await db.get(CallFlow, endpoint.call_flow_id)
+        if voice_config is None or call_flow is None:
+            raise HTTPException(status_code=404, detail="endpoint misconfigured")
+        if call_flow.status != "published":
+            raise HTTPException(status_code=404, detail="assigned call flow is not published")
+        tenant = await db.get(Tenant, tenant_id)
+
+        # `flow` is a raw dict here (call_flow.flow_json, straight off the
+        # JSONB column) — RuntimeConfig's `flow: FlowConfig` field is a
+        # discriminated union (Phase 3.2), so pydantic dispatches on its
+        # `type` key and validates it during this very construction call.
+        # No manual field-allowlisting needed anymore (the old
+        # `_flow_config_fields` helper silently dropped tools/handoff and
+        # would have dropped an entire workflow flow's nodes/edges too).
+        return RuntimeConfig(
+            tenant_id=str(tenant_id),
+            endpoint_id=str(endpoint.id),
+            tenant_name=tenant.name if tenant else "",
+            call_flow_id=str(call_flow.id),
+            language=voice_config.language,
+            stt=ProviderConfig(provider=voice_config.stt_provider, params=voice_config.stt_params),
+            llm=ProviderConfig(provider=voice_config.llm_provider, params=voice_config.llm_params),
+            tts=ProviderConfig(provider=voice_config.tts_provider, params=voice_config.tts_params),
+            flow=call_flow.flow_json,
+        )

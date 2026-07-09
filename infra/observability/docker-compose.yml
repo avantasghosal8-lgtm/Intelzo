@@ -1,0 +1,70 @@
+# Self-hosted observability stack (Phase 6 §3) — optional, separate from
+# Backend/api/docker-compose.yml so nobody has to run it just to get the
+# app's own dev datastores up. Backend/api, AI/agent, and
+# AI/services/telephony-gateway all run as bare host processes (see
+# HANDOVER.md), not in this compose network, so Prometheus scrapes them via
+# host.docker.internal and OTLP export targets localhost:4317.
+#
+# Usage:
+#   cd infra/observability && docker compose up -d
+#   Grafana:    http://localhost:3300  (admin/admin, prompts a change on first login)
+#   Prometheus: http://localhost:9091
+#   Tempo:      http://localhost:3200  (queried by Grafana, not usually opened directly)
+#
+# Then, to actually get data flowing, set on Backend/api / AI/agent (both
+# blank/unset by default — same "off unless configured" gating as
+# livekit_*/object_storage_* everywhere else in this repo):
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.116.1
+    container_name: intelzo-otel-collector
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      - "4317:4317" # OTLP gRPC — Backend/api and AI/agent export here
+    depends_on:
+      - tempo
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: intelzo-tempo
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml:ro
+      - intelzo-tempo-data:/var/tempo
+    ports:
+      - "3200:3200" # Tempo's own query API — Grafana's datasource URL
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: intelzo-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - intelzo-prometheus-data:/prometheus
+    ports:
+      - "9091:9090" # 9091, not 9090 — avoids clashing with a local Prometheus install
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # no-op on Docker Desktop, needed on native Linux
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: intelzo-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - intelzo-grafana-data:/var/lib/grafana
+    ports:
+      - "3300:3000" # 3300, not 3000 — avoids clashing with UI/portal's dev server
+    depends_on:
+      - prometheus
+      - tempo
+
+volumes:
+  intelzo-tempo-data:
+  intelzo-prometheus-data:
+  intelzo-grafana-data:

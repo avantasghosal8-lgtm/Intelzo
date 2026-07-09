@@ -1,0 +1,201 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  /* Warm-sage neutrals (hue 165, matching the accent family) instead of the
+     old hue-247 blue-tinted grays — a neutral reads as chosen, not
+     inherited, when it leans toward the page's own accent. */
+  --background: oklch(0.984 0.004 165);
+  --foreground: oklch(0.18 0.016 170);
+  --card: oklch(0.995 0.002 165);
+  --card-foreground: oklch(0.18 0.016 170);
+  --popover: oklch(0.995 0.002 165);
+  --popover-foreground: oklch(0.18 0.016 170);
+  /* Intelzo brand signal-teal — grounded in the product's own subject
+     (a voice/telephony instrument) rather than the generic SaaS blue.
+     Same family as the validated dataviz palette (--chart-1) so UI accents
+     and charts always agree. */
+  --primary: #0d7a70;
+  --primary-foreground: oklch(0.995 0 0);
+  --secondary: oklch(0.951 0.008 165);
+  --secondary-foreground: oklch(0.26 0.016 170);
+  --muted: oklch(0.951 0.008 165);
+  --muted-foreground: oklch(0.5 0.02 170);
+  --accent: oklch(0.928 0.022 168);
+  --accent-foreground: oklch(0.24 0.018 170);
+  --destructive: oklch(0.55 0.19 25);
+  --success: #2e8b45;
+  --warning: #a85d09;
+  --info: #0d7a70;
+  --border: oklch(0.906 0.012 165);
+  --input: oklch(0.906 0.012 165);
+  --ring: oklch(0.58 0.1 175 / 55%);
+  /* dataviz skill's validated sequential default (teal) — single-hue
+     line/sparkline/area charts on /dashboard and /usage use this. */
+  --chart-1: #0d7a70;
+  --chart-2: oklch(0.556 0.01 170);
+  --chart-3: oklch(0.439 0.01 170);
+  --chart-4: oklch(0.371 0.01 170);
+  --chart-5: oklch(0.269 0.01 170);
+  --chart-good: #2e8b45;
+  --chart-critical: #b93327;
+  --radius: 0.7rem;
+  --sidebar: oklch(0.966 0.007 165);
+  --sidebar-foreground: oklch(0.18 0.016 170);
+  --sidebar-primary: #0d7a70;
+  --sidebar-primary-foreground: oklch(0.995 0 0);
+  --sidebar-accent: oklch(0.912 0.024 168);
+  --sidebar-accent-foreground: oklch(0.22 0.018 170);
+  --sidebar-border: oklch(0.906 0.012 165);
+  --sidebar-ring: oklch(0.58 0.1 175 / 55%);
+}
+
+.dark {
+  --background: oklch(0.155 0.014 175);
+  --foreground: oklch(0.955 0.012 172);
+  --card: oklch(0.198 0.016 175);
+  --card-foreground: oklch(0.955 0.012 172);
+  --popover: oklch(0.198 0.016 175);
+  --popover-foreground: oklch(0.955 0.012 172);
+  --primary: #3ee0ca;
+  --primary-foreground: #06201c;
+  --secondary: oklch(0.258 0.016 175);
+  --secondary-foreground: oklch(0.955 0.012 172);
+  --muted: oklch(0.258 0.016 175);
+  --muted-foreground: oklch(0.71 0.022 172);
+  --accent: oklch(0.29 0.03 175);
+  --accent-foreground: oklch(0.955 0.012 172);
+  --destructive: oklch(0.704 0.19 20);
+  --success: #5fd98c;
+  --warning: #f2ab4c;
+  --info: #3ee0ca;
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.78 0.13 172 / 55%);
+  --chart-1: #3ee0ca;
+  --chart-2: oklch(0.556 0.01 172);
+  --chart-3: oklch(0.439 0.01 172);
+  --chart-4: oklch(0.371 0.01 172);
+  --chart-5: oklch(0.269 0.01 172);
+  --chart-good: #5fd98c;
+  --chart-critical: #fb8079;
+  --sidebar: oklch(0.178 0.014 175);
+  --sidebar-foreground: oklch(0.955 0.012 172);
+  --sidebar-primary: #3ee0ca;
+  --sidebar-primary-foreground: #06201c;
+  --sidebar-accent: oklch(0.27 0.03 175);
+  --sidebar-accent-foreground: oklch(0.955 0.012 172);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.78 0.13 172 / 55%);
+}
+
+/* Login-panel waveform bars (decorative; killed by the reduced-motion rule below). */
+@keyframes soundwave {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--primary), transparent 75%);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* @xyflow/react's stylesheet hardcodes light-theme colors (#fefefe panel,
+   #222 icons) with no theme hook — invisible/unreadable zoom controls in
+   dark mode otherwise. Retheme onto our own tokens. `!important` because
+   the library's own stylesheet is imported per-route (inside flow-canvas.tsx)
+   and can bundle after globals.css, beating equal-specificity overrides. */
+.react-flow__controls {
+  box-shadow: var(--shadow-sm, 0 1px 2px rgb(0 0 0 / 0.06)) !important;
+  border-radius: var(--radius-md) !important;
+  overflow: hidden !important;
+}
+.react-flow__controls-button {
+  background: var(--card) !important;
+  border-bottom: 1px solid var(--border) !important;
+  color: var(--foreground) !important;
+}
+.react-flow__controls-button:hover {
+  background: var(--muted) !important;
+}
+.react-flow__controls-button svg {
+  fill: currentColor !important;
+}
+.react-flow__attribution {
+  background: color-mix(in oklch, var(--card), transparent 30%) !important;
+  color: var(--muted-foreground) !important;
+}

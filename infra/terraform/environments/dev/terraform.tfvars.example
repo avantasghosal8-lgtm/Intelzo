@@ -1,0 +1,20 @@
+# Copy to terraform.tfvars (gitignored) and fill in before `terraform apply`.
+# app_secrets_arn has no default — create the secret first:
+#
+#   aws secretsmanager create-secret --name intelzo-dev-app-secrets --secret-string '{
+#     "jwt_secret": "...", "service_token": "...", "sarvam_api_key": "...",
+#     "plivo_auth_id": "...", "plivo_auth_token": "...",
+#     "credentials_encryption_key": "...",
+#     "livekit_api_key": "...", "livekit_api_secret": "..."
+#   }'
+
+app_secrets_arn = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:intelzo-dev-app-secrets-XXXXXX"
+
+# Optional — leave unset (blank) to keep the corresponding features 501-gated,
+# same as this repo's local dev default:
+# livekit_url                 = "wss://your-self-hosted-livekit.example.com"
+# telephony_gateway_base_url  = "https://telephony-dev.example.com"  # needs a real domain + TLS, not provisioned here
+# otel_exporter_otlp_endpoint = "http://your-otel-collector:4317"
+
+# key_pair_name = "my-ec2-keypair"       # optional, SSM Session Manager works without it
+# allowed_ssh_cidr = "203.0.113.4/32"    # optional, omit to rely on SSM only

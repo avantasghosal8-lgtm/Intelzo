@@ -1,0 +1,7 @@
+# See environments/dev/terraform.tfvars.example for the full explanation.
+# Strongly recommended: a *separate* AWS account for prod (phase-6 doc §2),
+# not just a separate tfvars file pointed at the same account as dev/stage.
+#
+#   aws secretsmanager create-secret --name intelzo-prod-app-secrets --secret-string '{...}'
+
+app_secrets_arn = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:intelzo-prod-app-secrets-XXXXXX"

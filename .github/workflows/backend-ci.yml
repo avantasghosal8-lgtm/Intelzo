@@ -1,0 +1,71 @@
+name: Backend CI
+
+# Phase 6 (document/Phases/phase-6-observability-security-and-scale.md §4:
+# "RLS test suite in CI on every migration") — this is the actual fix: the
+# only workflow that previously existed anywhere in this repo was nested
+# under AI/agent/.github/workflows/ (inherited from the upstream template
+# repo it was forked from), and GitHub Actions only ever reads workflows
+# from the repo root's .github/workflows/, so it never ran for this repo at
+# all. This one does, including the RLS isolation suite — don't weaken or
+# skip that suite; it's the single most important test in the backend.
+
+on:
+  push:
+    branches: [main]
+    paths: ["Backend/api/**", "packages/**", ".github/workflows/backend-ci.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["Backend/api/**", "packages/**", ".github/workflows/backend-ci.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_DB: intelzo
+          POSTGRES_USER: intelzo_owner
+          POSTGRES_PASSWORD: intelzo_dev_only
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U intelzo_owner -d intelzo"
+          --health-interval 3s --health-timeout 3s --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports: ["6380:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 3s --health-timeout 3s --health-retries 10
+
+    defaults:
+      run:
+        working-directory: Backend/api
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v1
+        with:
+          version: "latest"
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Run migrations
+        # Settings' baked-in dev defaults (localhost:5433, intelzo_owner/
+        # intelzo_dev_only) already match the service containers above —
+        # same credentials as Backend/api/docker-compose.yml, no env
+        # overrides needed. The initial migration itself creates the
+        # app_user/service_user DB roles (b95a305d3ca1_initial_schema_with_rls.py).
+        run: uv run alembic upgrade head
+
+      - name: Run tests (includes the RLS isolation suite)
+        run: uv run pytest -v

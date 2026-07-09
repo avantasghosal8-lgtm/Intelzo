@@ -1,0 +1,42 @@
+{
+  "title": "Intelzo — Provider latency comparison",
+  "uid": "intelzo-provider-latency",
+  "description": "Feeds the still-open Sarvam LLM time-to-first-token question (HANDOVER.md §4) with real per-call spans instead of anecdote — filter/group by the `provider` attribute to compare Sarvam vs whisper vs indic_tts.",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "LLM spans (duration_s, ttft_s, provider)",
+      "type": "table",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 0 },
+      "datasource": { "type": "tempo", "uid": "Tempo" },
+      "targets": [
+        { "queryType": "traceql", "query": "{ name = \"llm\" }", "tableType": "spans", "limit": 200, "refId": "A" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "STT spans (duration_s, provider)",
+      "type": "table",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 10 },
+      "datasource": { "type": "tempo", "uid": "Tempo" },
+      "targets": [
+        { "queryType": "traceql", "query": "{ name = \"stt\" }", "tableType": "spans", "limit": 200, "refId": "A" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "TTS spans (duration_s, ttfb_s, provider)",
+      "type": "table",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 10 },
+      "datasource": { "type": "tempo", "uid": "Tempo" },
+      "targets": [
+        { "queryType": "traceql", "query": "{ name = \"tts\" }", "tableType": "spans", "limit": 200, "refId": "A" }
+      ]
+    }
+  ]
+}

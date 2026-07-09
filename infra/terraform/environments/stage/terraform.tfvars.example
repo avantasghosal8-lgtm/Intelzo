@@ -1,0 +1,6 @@
+# See environments/dev/terraform.tfvars.example for the full explanation —
+# same shape, different secret name:
+#
+#   aws secretsmanager create-secret --name intelzo-stage-app-secrets --secret-string '{...}'
+
+app_secrets_arn = "arn:aws:secretsmanager:ap-south-1:123456789012:secret:intelzo-stage-app-secrets-XXXXXX"

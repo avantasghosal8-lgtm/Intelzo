@@ -1,0 +1,27 @@
+# Self-hosted STT alternate to Sarvam (document/Phases/phase-1-core-voice-agent.md
+# §3, §5 task 3). The repo originally named there, etalab-ia/faster-whisper-server,
+# no longer exists — it was an unmodified fork of fedirz/faster-whisper-server,
+# since renamed/broadened into speaches-ai/speaches. This runs the still-published
+# fedirz image, which exposes the same OpenAI-compatible API the original plan
+# relied on. Re-verify image freshness / consider migrating to speaches-ai/speaches
+# before a production deployment.
+#
+# Usage: docker compose up -d
+# Health: curl http://localhost:8001/health -> "OK"
+# Consumed by AI/providers via WHISPER_SERVICE_URL (default http://localhost:8001).
+
+services:
+  whisper:
+    image: fedirz/faster-whisper-server:latest-cpu
+    container_name: intelzo-whisper
+    ports:
+      - "8001:8000"
+    volumes:
+      - whisper-cache:/root/.cache/huggingface
+    environment:
+      # Default model (Systran/faster-whisper-small) is left as-is: the
+      # practical ceiling for near-real-time CPU inference per upstream docs.
+      WHISPER__INFERENCE_DEVICE: cpu
+
+volumes:
+  whisper-cache:

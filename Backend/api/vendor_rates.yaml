@@ -1,0 +1,14 @@
+# Vendor cost rate card (Phase 5, document/Phases/phase-5-usage-billing-and-costs.md
+# §5): "price changes don't need code changes" — app/billing.py loads this
+# once at import time. Figures match the doc's §2 cost-model table.
+sarvam_stt_inr_per_hour: 30
+sarvam_tts_inr_per_10k_chars: 20
+# Total shared-infra cost for one stack per month, divided across every
+# currently-active tenant in app/billing.py's margin report — the doc's
+# margin lever #1 ("AWS share amortizes... at 6 tenants/stack it halves").
+# Self-hosted-only now (HANDOVER.md §1), not AWS-specific despite the
+# number originating from the doc's original AWS-priced estimate — a manually
+# updated approximation of real infra spend (compute/network/storage/whisper
+# GPU-or-CPU share), not derived from any live billing API. Update by hand
+# when the actual stack cost changes; automating this is Phase 6 scope.
+total_infra_cost_inr_month: 14000

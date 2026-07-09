@@ -1,0 +1,42 @@
+# Applies to every Dockerfile built with the repo root as context —
+# Backend/api/Dockerfile and AI/agent/Dockerfile, both of which have
+# editable path dependencies on sibling packages/workspace directories that
+# have to be inside the build context to be copied in (see each
+# Dockerfile's own top-of-file comment). UI/portal and
+# AI/services/telephony-gateway build with their own directory as context
+# and have no need for this file.
+#
+# Keep this file scoped to "irrelevant to every repo-root build," not
+# "irrelevant to the build I'm thinking about right now" — a docker build
+# can't pick a different .dockerignore per invocation, so excluding e.g.
+# AI/agent/ here (needed by AI/agent/Dockerfile, not by Backend/api/Dockerfile)
+# would silently break whichever build actually needs it.
+
+.git/
+.github/
+document/
+UI/
+AI/services/whisper/
+AI/services/indic-tts/
+AI/services/telephony-gateway/
+infra/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# Misc
+.DS_Store
+.idea/
+.vscode/
+HANDOVER.md
+TODO.md

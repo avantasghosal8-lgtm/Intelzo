@@ -1,0 +1,16 @@
+# Scrapes the host processes directly (Backend/api, telephony-gateway both
+# run as bare `uv run uvicorn` processes on the dev box, not in this
+# compose network) — host.docker.internal resolves to the host on Docker
+# Desktop (Windows/Mac); on Linux add `--add-host=host.docker.internal:host-gateway`
+# or point these targets at the host's real IP instead.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: backend-api
+    static_configs:
+      - targets: ["host.docker.internal:8000"]
+
+  - job_name: telephony-gateway
+    static_configs:
+      - targets: ["host.docker.internal:8100"]

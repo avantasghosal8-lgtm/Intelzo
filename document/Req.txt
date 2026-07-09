@@ -1,0 +1,246 @@
+You can absolutely build this as a multi‑tenant, multi‑industry voice SaaS. Here’s a **concrete implementation plan plus GitHub repos** your developer can reuse.
+
+***
+
+## Architecture snapshot (for dev)
+
+Target stack:
+
+- **Real‑time media & agents**: LiveKit server + LiveKit Agents (Python). [github](https://github.com/livekit/agents)
+- **Voice AI**:
+  - STT: Sarvam STT (pay‑per‑use) + optional self‑hosted `faster-whisper` server. [github](https://github.com/etalab-ia/faster-whisper-server)
+  - TTS: Sarvam Bulbul v2/v3 + optional AI4Bharat Indic‑TTS for some languages. [github](https://github.com/AI4Bharat/Indic-TTS)
+- **Backend**: Multi‑tenant API + config service (Node.js or Python).  
+- **Frontend**: Tenant portal (React/Next.js) + optional LiveKit embed UI. [github](https://github.com/livekit-examples/agent-starter-embed)
+- **Infra**: AWS ap‑south‑1 (EC2/ECS, RDS, S3).
+
+***
+
+## Phase 1 – Core voice agent using LiveKit
+
+### Goal
+
+Get a single‑tenant voice agent running with LiveKit + an external STT/LLM/TTS, then make the pipeline pluggable.
+
+### Repos to reuse
+
+- **LiveKit Agents framework**  
+  `https://github.com/livekit/agents` – core framework for building real‑time voice agents. [github](https://github.com/livekit/agents)
+
+- **Python starter agent**  
+  `https://github.com/livekit-examples/agent-starter-python` – “complete starter project” with:  
+  - Voice AI loop (STT → LLM → TTS)  
+  - Turn detection, background voice cancellation  
+  - Logging, metrics, Dockerfile ready for prod. [github](https://github.com/livekit-examples/agent-starter-python)
+
+### Developer tasks
+
+1. **Clone & adapt agent‑starter‑python**  
+   - Replace example models (OpenAI, Cartesia, AssemblyAI) with stub functions calling **your own STT/TTS/LLM APIs**. [github](https://github.com/livekit-examples/agent-starter-python)
+   - Keep:
+     - Turn detector, logging, Docker setup.
+
+2. **Deploy LiveKit server**  
+   - Self‑host LiveKit in AWS ap‑south‑1 (single instance or ECS task). [github](https://github.com/livekit/livekit)
+   - Configure:
+     - WebRTC endpoints.  
+     - SIP integration (for future telephony).
+
+3. **Agent configuration API hook**  
+   - Modify the agent startup to call a `GET /runtime-config?tenant_id=...&endpoint=...` on your backend to fetch:
+     - Language, STT provider, TTS provider, LLM provider.  
+     - Selected call flow/state machine.
+   - This “dynamic per‑call config” pattern is recommended for multi‑tenant PSTN voice agents in LiveKit discussions. [community.livekit](https://community.livekit.io/t/validating-architecture-single-agent-dynamic-per-call-config-via-external-api-multi-tenant-pstn/718)
+
+Deliverable: one working voice agent that can converse via LiveKit rooms, with external STT/TTS/LLM hooked by HTTP.
+
+***
+
+## Phase 2 – STT/TTS stack (Sarvam + open source)
+
+### Goal
+
+Integrate Sarvam APIs, plus self‑hosted open‑source backups where useful (for cost and flexibility).
+
+### STT (Speech‑to‑Text)
+
+**Primary (pay‑per‑use): Sarvam STT**
+
+- Use Sarvam’s STT API (`₹30/hour`, billed per second). [sarvam](https://www.sarvam.ai/api-pricing)
+- Implement a small Python/Node client module in your repo:
+  - `sarvam_stt_transcribe(audio_chunk, language)` → text.
+
+**Optional self‑hosted STT: faster‑whisper**
+
+Repos:
+
+- **OpenAI‑compatible faster‑whisper server**  
+  `https://github.com/etalab-ia/faster-whisper-server` – OpenAI API‑compatible transcription server with streaming SSE, dynamic model loading/offloading. [github](https://github.com/etalab-ia/faster-whisper-server)
+
+- **Production‑ready transcription server**  
+  `https://github.com/nirnaim/faster-whisper-server` – FastAPI + Celery/Redis micro‑service with streaming and batch endpoints. [github](https://github.com/nirnaim/faster-whisper-server)
+
+Dev plan:
+
+- Deploy one of these servers inside your VPC.  
+- In your agent pipeline, implement provider selection:
+  - `provider = "sarvam" | "whisper"` per tenant/config.  
+  - If `sarvam`, call Sarvam REST; if `whisper`, call local faster‑whisper server.
+
+### TTS (Text‑to‑Speech)
+
+**Primary: Sarvam Bulbul**
+
+- Sarvam Bulbul v2/v3 TTS (₹15–30 per 10k chars, 11 Indian languages, streaming). [sarvam](https://www.sarvam.ai/apis/text-to-speech)
+- Implement client:
+  - `sarvam_tts_synthesize(text, language, voice_id)` → audio stream/URL.
+
+**Optional open‑source Indic TTS**
+
+Repo:
+
+- **AI4Bharat Indic‑TTS**  
+  `https://github.com/AI4Bharat/Indic-TTS` – SOTA TTS for 13 Indian languages (Hindi, Tamil, Telugu, etc.), based on FastPitch + HiFi‑GAN. [github](https://github.com/AI4Bharat/Indic-TTS/releases)
+
+Dev plan:
+
+- Host selected Indic‑TTS models for a few languages where you want pure open‑source.  
+- Add a provider switch:
+  - `provider = "sarvam" | "indic_tts"` per tenant/flow.
+
+Deliverable: unified **STT/TTS abstraction** in your agent pipeline with plug‑in providers (Sarvam, faster‑whisper, Indic‑TTS).
+
+***
+
+## Phase 3 – Multi‑tenant backend & config service
+
+### Goal
+
+Introduce tenants, strong isolation, and per‑tenant voice/workflow configuration, while keeping infra shared.
+
+### Backend (your repo)
+
+Use any web framework you like (FastAPI, NestJS, Express). Key responsibilities:
+
+1. **Tenant & user management**  
+   - Implement tables and APIs as outlined earlier:
+     - `tenants`, `users`, `voice_configs`, `call_flows`, `telephony_endpoints`, `calls`, `transcripts`, `usage_metrics_monthly`.  
+   - Follow multi‑tenant best practices: tenant‑aware auth + row‑level security. [dev](https://dev.to/aloknecessary/designing-multi-tenant-saas-systems-isolation-models-data-strategies-and-failure-domains-261)
+
+2. **Runtime configuration API**  
+   - Endpoint: `GET /runtime-config`  
+     - Input: `tenant_id` + `entry_point` (called number, campaign ID…).  
+     - Output: STT/TTS/LLM providers, languages, selected flow JSON.
+
+3. **Usage logging**  
+   - Middleware around Sarvam and local STT/TTS calls to record:
+     - STT seconds (Sarvam bills per hour). [sarvam](https://www.sarvam.ai/api-pricing)
+     - TTS characters (Bulbul bills per 10k chars). [docs.sarvam](https://docs.sarvam.ai/api-reference-docs/pricing)
+   - Aggregate into `usage_metrics_monthly`.
+
+### GitHub repos to copy patterns from
+
+- **Multi‑tenant SaaS architecture guides**  
+  - WorkOS “developer’s guide to SaaS multi‑tenant architecture” for practical patterns (tenant context, isolation, scaling). [workos](https://workos.com/blog/developers-guide-saas-multi-tenant-architecture)
+  - AWS “SaaS Architecture Fundamentals – Tenant isolation” for RLS and isolation design. [docs.aws.amazon](https://docs.aws.amazon.com/whitepapers/latest/saas-architecture-fundamentals/tenant-isolation.html)
+
+Use them as reference docs; you won’t import code but they guide structure and checks.
+
+***
+
+## Phase 4 – Tenant portal & embed clients
+
+### Goal
+
+Give tenants a UI to manage flows, voice settings, and to view analytics; plus ready‑made voice UIs that talk to LiveKit.
+
+### Frontend repos to reuse
+
+- **Web embed voice assistant**  
+  `https://github.com/livekit-examples/agent-starter-embed` – Next.js app showing how to embed a voice agent button using LiveKit JS SDK (voice + transcripts, avatars, etc.). [github](https://github.com/livekit-examples/agent-starter-embed)
+
+- **LiveKit example frontends**  
+  `https://github.com/livekit-examples` – includes:
+  - `agent-starter-react` – Next.js voice AI frontend.  
+  - Android/iOS voice assistant templates, etc. [github](https://github.com/livekit-examples)
+
+Dev plan:
+
+- Use `agent-starter-embed` or `agent-starter-react` as the base for:
+  - Your **tenant portal** (modify to add your config screens, analytics).  
+  - Your **embedded voice widget** for web (used by tenants on their sites).
+
+- Integrate portal with your backend:
+  - CRUD for flows, voice configs.  
+  - Charts: calls per day, success rates, STT/TTS usage vs plan.
+
+Deliverable: one multi‑tenant portal + one embeddable voice widget, both talking to LiveKit and your backend.
+
+***
+
+## Phase 5 – Telephony & SIP integration
+
+### Goal
+
+Connect Indian phone numbers to your LiveKit‑based agents for PSTN calls.
+
+Relevant docs (not repos):
+
+- LiveKit documentation on SIP and telephony; they show how to map PSTN calls into rooms. [docs.livekit](https://docs.livekit.io/intro/about/)
+
+Dev steps:
+
+1. **Choose telephony provider**  
+   - Exotel, MyOperator, etc. for Indian DIDs and DLT compliance. [myoperator](https://myoperator.com/cloud-telephony)
+
+2. **SIP → LiveKit**  
+   - Configure SIP ingress so a call to tenant’s number creates/joins a LiveKit room.  
+   - Embed `tenant_id` and `endpoint_id` into room metadata.
+
+3. **Agent joins PSTN calls**  
+   - Your Voice Agent Service listens for room events and attaches to PSTN calls with appropriate config.
+
+***
+
+## Phase 6 – Billing, plans, and profit model
+
+Use the cost model we computed:
+
+- Per client (10 calls/day × 10 minutes × 30 days):  
+  - Sarvam ~₹4,200/month (STT+TTS). [docs.sarvam](https://docs.sarvam.ai/api-reference-docs/pricing)
+  - AWS share (3 tenants on one stack) ~₹4,600–₹4,800/month. [economize](https://www.economize.cloud/resources/aws/pricing/ec2/t3.large/)
+  - Misc overhead ~₹1,000/month.  
+- All‑in ≈ **₹10,000/month** cost per client; charging **₹15,000/month** yields ~**₹5,000/month** gross profit (≈33% margin).
+
+Developer work:
+
+- Implement per‑tenant usage tracking & plan limits.  
+- Expose usage dashboard (minutes, characters, calls).  
+- Add plan configuration (limits, prices) in DB.
+
+***
+
+## Recommended GitHub repos summary
+
+Hand this list directly to your developer:
+
+1. **Voice agent & LiveKit integration**
+   - `livekit/agents` – core agent framework. [github](https://github.com/livekit/agents)
+   - `livekit-examples/agent-starter-python` – Python starter voice agent (pipeline, logging, Docker). [github](https://github.com/livekit-examples)
+
+2. **STT servers (optional open source)**
+   - `etalab-ia/faster-whisper-server` – OpenAI‑compatible, streaming faster‑whisper server. [github](https://github.com/etalab-ia/faster-whisper-server)
+   - `nirnaim/faster-whisper-server` – production‑ready STT microservice (FastAPI + Celery). [github](https://github.com/nirnaim/faster-whisper-server)
+
+3. **Indic TTS (optional open source)**
+   - `AI4Bharat/Indic-TTS` – SOTA Indic TTS models for 13 Indian languages, including Tamil/Hindi. [github](https://github.com/AI4Bharat/Indic-TTS)
+
+4. **Frontends / embed**
+   - `livekit-examples/agent-starter-embed` – Next.js embed voice assistant button. [github](https://github.com/livekit-examples/agent-starter-embed)
+   - `livekit-examples/agent-starter-react` – React/Next voice AI frontend. [github](https://github.com/livekit-examples)
+
+5. **Architecture references (docs)**
+   - WorkOS multi‑tenant guide – tenant isolation, auth, scaling. [workos](https://workos.com/blog/developers-guide-saas-multi-tenant-architecture)
+   - AWS SaaS architecture fundamentals – tenant isolation & RLS. [docs.aws.amazon](https://docs.aws.amazon.com/whitepapers/latest/saas-architecture-fundamentals/tenant-isolation.html)
+
+This gives your developer a concrete roadmap and reusable code for each major layer: voice agent, STT/TTS, multi‑tenant backend, portal, and embed UI.

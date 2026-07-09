@@ -1,0 +1,31 @@
+[project]
+name = "intelzo-telephony-gateway"
+version = "0.1.0"
+description = "Self-hosted bridge between Plivo's bidirectional audio streaming and LiveKit rooms (document/Phases/phase-4-telephony-and-sip.md §4.1) — the only thing Plivo talks to for the inbound/outbound media path. Backend/api owns the outbound Call API client and DID pool; the voice agent (AI/agent) is unchanged by which gateway mode fed its room."
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "websockets>=12.0",
+    "livekit>=1.1.2",
+    "livekit-api>=1.1.1",
+    "httpx>=0.27",
+    "pydantic-settings>=2.4",
+    "python-multipart>=0.0.9",
+    "prometheus-client>=0.20",
+    "soxr>=0.4",
+    "numpy>=1.26",
+]
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "httpx"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/telephony_gateway"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"

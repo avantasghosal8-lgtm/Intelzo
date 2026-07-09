@@ -1,0 +1,477 @@
+"""Intelzo voice agent entrypoint.
+
+Forked from livekit-examples/agent-starter-python (MIT). Deviates from the
+upstream template as follows (see document/Plan/lucky-launching-pond.md
+Milestone A plan for full rationale):
+
+1. Uses direct Sarvam provider plugin instances, built by
+   `intelzo_providers.pipeline.build_pipeline(cfg)`, instead of LiveKit's
+   hosted `inference.*` gateway classes for STT/LLM/TTS — we call Sarvam
+   directly rather than proxying through LiveKit's hosted inference gateway.
+2. Drops the upstream `ai_coustics` background-voice-cancellation /
+   noise-cancellation plugin for this milestone to keep the dependency set
+   and first-run model-download footprint minimal while proving out the
+   core Sarvam pipeline. TODO(next milestone): reconsider re-adding via
+   room_io.AudioInputOptions(noise_cancellation=...).
+3. `inference.TurnDetector` IS kept — it's LiveKit's own turn-detection
+   model (cloud-with-local-fallback), not a Sarvam-equivalent pipeline
+   stage, and runs fully locally (no LiveKit credentials) whenever the
+   process isn't running under LiveKit Cloud hosting/dev mode — the case
+   for `console` mode. `version="v1-mini"` is pinned explicitly so turn
+   detection always resolves locally, consistent with "we call Sarvam
+   directly, not LiveKit's hosted inference gateway" even once deployed
+   against a self-hosted LiveKit server in a later milestone.
+4. `_load_runtime_config(entry_point, tenant_id)` fetches from Backend/api's
+   GET /runtime-config when BACKEND_URL is set (document/Phases/
+   phase-2-multitenant-backend.md §4). When BACKEND_URL is unset it falls
+   back to the local runtime_config.demo.json, so tests/test_agent.py and
+   ad-hoc scripts don't need a backend running. `entry_point`/`tenant_id`
+   come from `CallContext.from_room()` — real per-call routing (Phase 4,
+   document/Phases/phase-4-telephony-and-sip.md §4): whoever creates the
+   LiveKit room (the telephony gateway for PSTN, `/embed-tokens`
+   best-effort for web-embed) sets room metadata; this replaces the old
+   hardcoded TENANT_ID/ENDPOINT_ID constants for every call path that
+   provides it, falling back to those constants only when no room metadata
+   exists (console mode, ad-hoc dispatch).
+5. Call lifecycle + usage-event reporting (phase-2 doc §5) via
+   backend_client.BackendClient, only when BACKEND_URL is set — same
+   fallback logic as the config fetch, so console-mode/local runs don't
+   require a backend for a demo conversation. Usage is metered from
+   AgentSession's own `metrics_collected` events (STTMetrics.audio_duration,
+   TTSMetrics.characters_count, LLMMetrics.total_tokens) rather than
+   wrapping each provider instance by hand — the SDK already computes and
+   emits exactly what phase-2 doc §5 asks us to report.
+6. Phase 7 (document/Phases/phase-7-live-workflow-execution-and-actions.md
+   §2): workflow-type flows run live via `WorkflowAssistant`, which
+   overrides `Agent.llm_node` to drive `packages/flow-engine`'s `Engine`
+   instead of the SDK's own LLM-driven turn loop — the same "speak text
+   directly, bypass the LLM" trick prompt-type flows already use for their
+   greeting (`session.say(_flow_greeting(...))`), just applied to every
+   turn via the documented `llm_node` pipeline-node override rather than a
+   raw `session.on("user_input_transcribed", ...)` hook, so turn-taking/
+   interruptions/history/metrics all keep working exactly as they do for
+   prompt-type flows.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+from dotenv import load_dotenv
+from intelzo_flow_engine import Engine, EngineState
+from intelzo_providers.pipeline import build_pipeline
+from intelzo_providers.tracing import configure_tracing, end_call_span, record_stage_span, start_call_span
+from intelzo_schemas import PromptFlowConfig, RuntimeConfig, WorkflowFlowConfig
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    JobContext,
+    MetricsCollectedEvent,
+    TurnHandlingOptions,
+    cli,
+    inference,
+    metrics,
+)
+from livekit.agents import (
+    llm as llm_base,
+)
+
+from backend_client import BackendClient
+from workflow_adapters import (
+    BackendActionDispatcher,
+    BackendKnowledgeSearcher,
+    BackendLookupExecutor,
+    SarvamFlowLLM,
+)
+
+logger = logging.getLogger("agent")
+
+load_dotenv(".env.local")
+configure_tracing("intelzo-agent")
+
+# Phase 2 has per-tenant data now, but not yet per-call *routing* (that's
+# telephony/portal, later phases) — hardcode the one demo tenant+endpoint
+# that Backend/api's scripts/seed.py also seeds. DEMO_TENANT_ID matches
+# seed.py's DEMO_TENANT_ID exactly (a fixed UUID, not a random one).
+TENANT_ID = "00000000-0000-0000-0000-000000000001"
+ENDPOINT_ID = "web_default"  # this is the entry_point value, not a DB id
+
+_DEMO_RUNTIME_CONFIG_PATH = Path(__file__).parent / "runtime_config.demo.json"
+
+
+def _backend_url() -> str | None:
+    return os.environ.get("BACKEND_URL")
+
+
+# Matches Backend/api's settings.service_token default — override both via
+# env var together outside dev.
+SERVICE_TOKEN = os.environ.get("SERVICE_TOKEN", "dev-only-service-token-change-in-production")
+
+
+async def _load_runtime_config(entry_point: str, tenant_id: str | None) -> RuntimeConfig:
+    backend_url = _backend_url()
+    if backend_url:
+        async with httpx.AsyncClient(base_url=backend_url, timeout=10.0) as client:
+            params: dict[str, str] = {"entry_point": entry_point}
+            if tenant_id:
+                params["tenant_id"] = tenant_id
+            resp = await client.get("/runtime-config", params=params)
+            resp.raise_for_status()
+            return RuntimeConfig.model_validate(resp.json())
+
+    return RuntimeConfig.model_validate_json(
+        _DEMO_RUNTIME_CONFIG_PATH.read_text(encoding="utf-8")
+    )
+
+
+class CallContext:
+    """Phase 4 (document/Phases/phase-4-telephony-and-sip.md §4): real
+    per-call routing. Whoever explicitly creates the LiveKit room — the
+    telephony gateway for PSTN calls, `/embed-tokens` on a best-effort basis
+    for the web-embed path — sets room metadata with the dialed/embedded
+    `entry_point` (and, when already known, `tenant_id`). Falls back to the
+    hardcoded demo tenant/endpoint when no room metadata exists: console
+    mode, ad-hoc dispatch, or a LiveKit server predating this fix — the
+    exact gap agent.py's own module docstring flagged as deferred."""
+
+    def __init__(
+        self,
+        entry_point: str,
+        tenant_id: str | None,
+        caller_id: str | None,
+        callee_id: str | None,
+        direction: str = "inbound",
+        call_id: str | None = None,
+    ) -> None:
+        self.entry_point = entry_point
+        self.tenant_id = tenant_id
+        self.caller_id = caller_id
+        self.callee_id = callee_id
+        self.direction = direction
+        # Set only for outbound PSTN calls — Backend/api's /outbound-calls
+        # already created this Call row (for immediate queued/ringing
+        # visibility to the API caller) before Plivo ever rang; the gateway
+        # threads it through room metadata so the agent attaches to that
+        # same row instead of creating a duplicate one via start_call().
+        self.call_id = call_id
+
+    @classmethod
+    def from_room(cls, ctx: JobContext) -> CallContext:
+        raw = ctx.room.metadata
+        if raw:
+            try:
+                meta = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                meta = {}
+            entry_point = meta.get("entry_point")
+            if entry_point:
+                return cls(
+                    entry_point=entry_point,
+                    tenant_id=meta.get("tenant_id"),
+                    caller_id=meta.get("caller_id"),
+                    callee_id=meta.get("callee_id"),
+                    direction=meta.get("direction", "inbound"),
+                    call_id=meta.get("call_id"),
+                )
+        return cls(entry_point=ENDPOINT_ID, tenant_id=TENANT_ID, caller_id=None, callee_id=None)
+
+
+# provider field values match phase-2 doc §3's usage_events.provider comment
+# ('sarvam_stt'|'whisper'|'sarvam_tts'|'indic_tts'|'sarvam_llm') — sarvam
+# needs a stage suffix since it serves all three stages; whisper/indic_tts
+# don't, since they're single-stage providers.
+def _usage_provider_label(stage: str, provider: str) -> str:
+    return f"sarvam_{stage}" if provider == "sarvam" else provider
+
+
+class Assistant(Agent):
+    def __init__(self, cfg: RuntimeConfig, llm_instance) -> None:
+        assert isinstance(cfg.flow, PromptFlowConfig)
+        super().__init__(
+            llm=llm_instance,
+            instructions=cfg.flow.system_prompt,
+        )
+
+    # To add tools, use the @function_tool decorator, e.g.:
+    # @function_tool
+    # async def lookup_weather(self, context: RunContext, location: str):
+    #     """Use this tool to look up current weather information in the given location."""
+    #     return "sunny with a temperature of 70 degrees."
+
+
+def _last_user_text(chat_ctx: llm_base.ChatContext) -> str:
+    for item in reversed(chat_ctx.items):
+        if isinstance(item, llm_base.ChatMessage) and item.role == "user":
+            return item.text_content or ""
+    return ""
+
+
+class WorkflowAssistant(Agent):
+    """Phase 7 (document/Phases/phase-7-live-workflow-execution-and-actions.md
+    §2): live voice execution of workflow-type flows. Overrides `llm_node` —
+    the SDK's own documented seam for "customize how the LLM is used" — to
+    drive `Engine.step()` instead of a real LLM turn; `Engine`'s own
+    `LLMClient`/`KnowledgeSearcher`/`LookupExecutor`/`ActionDispatcher` seams
+    (wired in by the caller, see `_build_workflow_engine`) are what make
+    Knowledge/Lookup/Action nodes real instead of stubs. `llm=None`: nothing
+    here ever calls the default `llm_node` this would otherwise back —
+    control flow is entirely `Engine`'s, per the "LLM inside guardrails"
+    design `packages/flow-engine` already documents.
+
+    `engine_state` starts `None` and is set by `start_engine()` (called
+    once, externally, after the greeting is spoken — mirroring exactly
+    where `Assistant`'s prompt-type flow greeting already happens) rather
+    than in `on_enter()`: `on_enter` runs as part of `session.start()`,
+    which happens *before* `ctx.connect()` in this file's existing call
+    order, and nothing has verified TTS audio can actually reach the room
+    that early — keeping the same proven ordering avoids finding out during
+    a live call for zero benefit either way.
+
+    `llm_instance` is passed through only to satisfy the SDK's own
+    `self.llm is not None` guard in `AgentActivity._generate_reply` (raises
+    before ever reaching `llm_node` otherwise) — it is never actually
+    invoked; `llm_node`'s override is unconditional."""
+
+    def __init__(self, engine: Engine, llm_instance) -> None:
+        super().__init__(
+            instructions="Workflow-driven conversation — see llm_node override.",
+            llm=llm_instance,
+            # Preemptive generation speculatively calls llm_node on an
+            # interim (not-yet-final) transcript to shave latency, then
+            # reconciles once the real transcript lands — safe when the
+            # LLM call is a stateless function of its input, which a real
+            # LLM completion is. Engine.step() is not: it mutates
+            # EngineState (appends history, may transition nodes) on every
+            # call, so a speculative call and a real call for the same turn
+            # would corrupt state, not just waste an API call. Disabled
+            # here only — prompt-type flows keep the session-level default.
+            turn_handling=TurnHandlingOptions(preemptive_generation={"enabled": False}),
+        )
+        self._engine = engine
+        self.engine_state: EngineState | None = None
+
+    async def start_engine(self) -> str:
+        result = await self._engine.start()
+        self.engine_state = result.state
+        return result.reply
+
+    async def llm_node(self, chat_ctx: llm_base.ChatContext, tools: list, model_settings) -> str:
+        assert self.engine_state is not None, "start_engine() must run before the first turn"
+        user_text = _last_user_text(chat_ctx)
+        result = await self._engine.step(self.engine_state, user_text)
+        self.engine_state = result.state
+        return result.reply
+
+
+def _build_workflow_engine(
+    cfg: RuntimeConfig, backend: BackendClient | None, call_id: str | None
+) -> Engine:
+    assert isinstance(cfg.flow, WorkflowFlowConfig)
+    llm_params = cfg.llm.params if cfg.llm.provider == "sarvam" else {}
+    return Engine(
+        cfg.flow,
+        SarvamFlowLLM(model=llm_params.get("model", "sarvam-30b"), temperature=llm_params.get("temperature", 0.4)),
+        tenant_name=cfg.tenant_name,
+        # None when no backend is configured (console/local-fallback mode,
+        # same story as call-lifecycle/usage reporting above) — Engine's
+        # own seams already fall back to their original stub/dry-run
+        # behavior when a seam is None, so this degrades the same way every
+        # other backend-optional feature in this file already does.
+        knowledge_searcher=BackendKnowledgeSearcher(backend) if backend else None,
+        lookup_executor=BackendLookupExecutor(backend, call_id=call_id) if backend else None,
+        action_dispatcher=BackendActionDispatcher(backend, call_id=call_id) if backend else None,
+    )
+
+
+server = AgentServer()
+
+
+@server.rtc_session(agent_name="intelzo-agent")
+async def intelzo_agent(ctx: JobContext) -> None:
+    call_context = CallContext.from_room(ctx)
+
+    try:
+        cfg = await _load_runtime_config(call_context.entry_point, call_context.tenant_id)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            # Unknown DID / unconfigured endpoint (document/Phases/
+            # phase-4-telephony-and-sip.md §8's "unknown DID" test case).
+            # Correctly rejects and hangs up rather than crashing — a
+            # *spoken* rejection message needs a fallback TTS pipeline
+            # bootstrapped without a resolved RuntimeConfig, which isn't
+            # built yet (see TODO.md); logged clearly so it's an alertable
+            # event, not a silent failure.
+            logger.warning(
+                "rejecting call for unknown entry_point=%r (room=%s)",
+                call_context.entry_point,
+                ctx.room.name,
+            )
+            await ctx.connect()
+            return
+        raise
+
+    ctx.log_context_fields = {
+        "room": ctx.room.name,
+        "tenant_id": cfg.tenant_id,
+        "endpoint_id": cfg.endpoint_id,
+    }
+    # Phase 6 (document/Phases/phase-6-observability-security-and-scale.md
+    # §3): one span for the whole call, regardless of whether Backend/api
+    # is configured — tracing and usage reporting are independent concerns.
+    call_otel_span = start_call_span(tenant_id=cfg.tenant_id, endpoint_id=cfg.endpoint_id)
+
+    stt_instance, llm_instance, tts_instance = build_pipeline(cfg)
+
+    session = AgentSession(
+        stt=stt_instance,
+        tts=tts_instance,
+        turn_handling=TurnHandlingOptions(
+            turn_detection=inference.TurnDetector(version="v1-mini"),
+        ),
+        preemptive_generation=True,
+    )
+
+    backend_url = _backend_url()
+    backend: BackendClient | None = None
+    call_id: str | None = None
+    if backend_url:
+        backend = BackendClient(
+            base_url=backend_url, service_token=SERVICE_TOKEN, tenant_id=cfg.tenant_id
+        )
+        if call_context.call_id:
+            call_id = call_context.call_id
+        else:
+            call_id = await backend.start_call(
+                endpoint_id=cfg.endpoint_id,
+                direction=call_context.direction,
+                room=ctx.room.name,
+                caller_id=call_context.caller_id,
+                callee_id=call_context.callee_id,
+            )
+        ctx.log_context_fields["call_id"] = call_id
+        call_otel_span.set_attribute("call_id", call_id)
+
+    workflow_assistant: WorkflowAssistant | None = None
+    if isinstance(cfg.flow, WorkflowFlowConfig):
+        workflow_assistant = WorkflowAssistant(_build_workflow_engine(cfg, backend, call_id), llm_instance)
+
+    # asyncio.create_task() only holds a *weak* reference to the task —
+    # without keeping one ourselves, the task can be garbage-collected
+    # mid-flight and the usage-event POST silently never happens.
+    background_tasks: set[asyncio.Task] = set()
+
+    def _on_metrics_collected(ev: MetricsCollectedEvent) -> None:
+        m = ev.metrics
+        if isinstance(m, metrics.STTMetrics):
+            provider = _usage_provider_label("stt", cfg.stt.provider)
+            metric_name, quantity = "stt_seconds", m.audio_duration
+            record_stage_span(
+                "stt", provider=cfg.stt.provider, duration=m.duration,
+                start_time_unix=m.timestamp, parent=call_otel_span,
+            )
+        elif isinstance(m, metrics.TTSMetrics):
+            provider = _usage_provider_label("tts", cfg.tts.provider)
+            metric_name, quantity = "tts_characters", float(m.characters_count)
+            record_stage_span(
+                "tts", provider=cfg.tts.provider, duration=m.duration,
+                start_time_unix=m.timestamp, parent=call_otel_span, extra={"ttfb_s": m.ttfb},
+            )
+        elif isinstance(m, metrics.LLMMetrics):
+            provider = _usage_provider_label("llm", cfg.llm.provider)
+            metric_name, quantity = "llm_tokens", float(m.total_tokens)
+            # ttft_s is exactly the metric HANDOVER.md §4's still-open Sarvam
+            # LLM-latency investigation needs, now visible per call in a trace.
+            record_stage_span(
+                "llm", provider=cfg.llm.provider, duration=m.duration,
+                start_time_unix=m.timestamp, parent=call_otel_span, extra={"ttft_s": m.ttft},
+            )
+        else:
+            return
+        if backend is None:
+            return
+        task = asyncio.create_task(
+            backend.send_usage_event(
+                call_id,
+                provider=provider,
+                metric=metric_name,
+                quantity=quantity,
+                occurred_at=datetime.now(UTC).isoformat(),
+            )
+        )
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
+
+    session.on("metrics_collected", _on_metrics_collected)
+
+    async def _on_shutdown() -> None:
+        end_call_span(call_otel_span)
+        if backend is None:
+            return
+        transcript_items = [
+            {
+                "seq": i,
+                "speaker": "agent" if item.role == "assistant" else "user",
+                "text": item.text_content or "",
+                "started_ms": int(item.created_at * 1000),
+            }
+            for i, item in enumerate(session.history.items)
+            if isinstance(item, llm_base.ChatMessage) and item.role in ("assistant", "user")
+        ]
+        await backend.send_transcripts(call_id, transcript_items)
+        # Phase 7 §6c: report whatever the workflow's EngineState ended up
+        # with, however the call actually ended — a mid-flow hangup still
+        # persists everything collected up to that point, since this reads
+        # state as it stands right now, not a "flow completed" flag. Filtered
+        # to tenant-*declared* variables only: EngineState.variables also
+        # carries engine-internal bookkeeping (`_knowledge_context`,
+        # `_knowledge_found`, see packages/flow-engine) that Backend/api's
+        # capture validation would otherwise reject as an undeclared field.
+        captured_variables = None
+        if workflow_assistant is not None and workflow_assistant.engine_state is not None:
+            assert isinstance(cfg.flow, WorkflowFlowConfig)
+            declared_names = {v.name for v in cfg.flow.variables}
+            captured_variables = {
+                k: v for k, v in workflow_assistant.engine_state.variables.items() if k in declared_names
+            }
+        await backend.end_call(
+            call_id,
+            status="completed",
+            ended_at=datetime.now(UTC).isoformat(),
+            captured_variables=captured_variables,
+            call_flow_id=cfg.call_flow_id or None,
+        )
+        await backend.aclose()
+
+    ctx.add_shutdown_callback(_on_shutdown)
+
+    agent: Agent = workflow_assistant if workflow_assistant is not None else Assistant(cfg, llm_instance)
+    await session.start(agent=agent, room=ctx.room)
+    await ctx.connect()
+
+    if backend is not None and call_id is not None:
+        await backend.mark_answered(call_id, answered_at=datetime.now(UTC).isoformat())
+
+    if workflow_assistant is not None:
+        # Runs Engine.start() and speaks its greeting — the workflow
+        # equivalent of the line below, at the same call-site position
+        # (after connect/mark_answered) for the same reason: session.say()
+        # here is proven to work; on_enter() (which runs earlier, inside
+        # session.start(), before ctx.connect()) isn't (see
+        # WorkflowAssistant's docstring).
+        session.say(await workflow_assistant.start_engine())
+    else:
+        # Proactive greeting, spoken verbatim via TTS (bypasses the LLM) so
+        # the configured flow.greeting is actually exercised.
+        assert isinstance(cfg.flow, PromptFlowConfig)
+        session.say(cfg.flow.greeting)
+
+
+if __name__ == "__main__":
+    cli.run_app(server)

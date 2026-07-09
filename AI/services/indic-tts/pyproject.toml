@@ -1,0 +1,12 @@
+[project]
+name = "intelzo-indic-tts-service"
+version = "0.1.0"
+description = "Self-hosted Indic TTS service (document/Phases/phase-1-core-voice-agent.md §3, §5 task 4). Runs piper-tts's own built-in Flask HTTP server against downloaded Hindi voice models — see README.md for why we use the ready-made server instead of writing our own, and for a GPL-3.0 licensing note (piper-tts is the OHF-voice/piper1-gpl package, not the original MIT rhasspy/piper; see TODO.md at the repo root)."
+requires-python = ">=3.10"
+dependencies = [
+    "piper-tts>=1.4.2",
+    "flask>=3.0",
+]
+
+[tool.uv]
+package = false
