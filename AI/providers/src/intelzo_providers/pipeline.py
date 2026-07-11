@@ -36,6 +36,7 @@ import os
 from livekit.agents import llm as llm_base
 from livekit.agents import stt as stt_base
 from livekit.agents import tts as tts_base
+from livekit.plugins import anthropic as anthropic_plugin
 from livekit.plugins import openai as openai_plugin
 from livekit.plugins import sarvam
 
@@ -83,6 +84,12 @@ def _build_llm(cfg: RuntimeConfig) -> llm_base.LLM:
     provider = cfg.llm.provider
     if provider == "sarvam":
         return sarvam.LLM(**cfg.llm.params)
+    if provider == "anthropic":
+        # Swaps only the LLM leg — STT/TTS stay on whatever the tenant's
+        # ProviderConfig already names (Sarvam by default). Reads
+        # ANTHROPIC_API_KEY from the environment, same convention as
+        # SARVAM_API_KEY for the sarvam.* plugins.
+        return anthropic_plugin.LLM(**cfg.llm.params)
     raise ValueError(f"Unknown LLM provider: {provider!r}")
 
 

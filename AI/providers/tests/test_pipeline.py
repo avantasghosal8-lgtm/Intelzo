@@ -9,6 +9,7 @@ import pytest
 from livekit.agents import llm as llm_base
 from livekit.agents import stt as stt_base
 from livekit.agents import tts as tts_base
+from livekit.plugins import anthropic as anthropic_plugin
 from livekit.plugins import openai as openai_plugin
 from livekit.plugins import sarvam
 
@@ -34,6 +35,7 @@ def _cfg(**overrides) -> RuntimeConfig:
 @pytest.fixture(autouse=True)
 def _fake_sarvam_key(monkeypatch):
     monkeypatch.setenv("SARVAM_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
 
 
 def test_build_pipeline_selects_sarvam_for_all_three_stages():
@@ -53,6 +55,13 @@ def test_build_pipeline_selects_whisper_stt_as_openai_compatible_plugin():
 def test_build_pipeline_selects_indic_tts_piper_backed_plugin():
     _, _, tts = build_pipeline(_cfg(tts=ProviderConfig(provider="indic_tts", params={})))
     assert isinstance(tts, IndicTTS) and isinstance(tts, tts_base.TTS)
+
+
+def test_build_pipeline_selects_anthropic_llm_for_haiku_swap():
+    _, llm, _ = build_pipeline(
+        _cfg(llm=ProviderConfig(provider="anthropic", params={"model": "claude-haiku-4-5"}))
+    )
+    assert isinstance(llm, anthropic_plugin.LLM) and isinstance(llm, llm_base.LLM)
 
 
 def test_build_pipeline_unknown_provider_raises_value_error():
