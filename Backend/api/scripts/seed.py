@@ -243,8 +243,8 @@ async def seed() -> None:
                     stt_params={"model": "saarika:v2.5"},
                     tts_provider="sarvam",
                     tts_params={"model": "bulbul:v2", "speaker": "anushka"},
-                    llm_provider="sarvam",
-                    llm_params={"model": "sarvam-30b", "temperature": 0.4},
+                    llm_provider="anthropic",
+                    llm_params={"model": "claude-haiku-4-5", "temperature": 0.4},
                     is_default=True,
                 )
             )

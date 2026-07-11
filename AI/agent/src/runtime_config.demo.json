@@ -4,7 +4,7 @@
   "tenant_name": "Demo Clinic",
   "language": "hi-IN",
   "stt": { "provider": "sarvam", "params": { "model": "saarika:v2.5" } },
-  "llm": { "provider": "sarvam", "params": { "model": "sarvam-30b", "temperature": 0.4 } },
+  "llm": { "provider": "anthropic", "params": { "model": "claude-haiku-4-5", "temperature": 0.4 } },
   "tts": { "provider": "sarvam", "params": { "model": "bulbul:v2", "speaker": "anushka" } },
   "flow": {
     "type": "prompt",
