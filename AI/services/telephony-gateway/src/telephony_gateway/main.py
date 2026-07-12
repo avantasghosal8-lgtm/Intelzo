@@ -53,7 +53,19 @@ async def plivo_answer(request: Request, call_id: str | None = None) -> Response
     to_number = str(form.get("To", ""))
     direction = str(form.get("Direction", "inbound"))
 
-    if not settings.public_base_url:
+    # Prefer the host this request actually arrived on (an HTTPS-proxied
+    # request carries x-forwarded-proto, e.g. a cloudflared tunnel) — with
+    # redundant tunnels + Plivo's fallback_answer_url, each tunnel must
+    # answer with a stream URL pointing at *itself*, not at a static
+    # PUBLIC_BASE_URL that may name the tunnel that just died (live
+    # 2026-07-12: single-tunnel blips killed calls mid-window). Plain
+    # unproxied requests (tests, local curl) keep the configured fallback.
+    request_host = request.headers.get("host", "")
+    if request.headers.get("x-forwarded-proto") == "https" and request_host:
+        base_url = f"https://{request_host}"
+    elif settings.public_base_url:
+        base_url = settings.public_base_url
+    else:
         logger.error("PUBLIC_BASE_URL is not configured — cannot build a stream URL for Plivo")
         return Response(status_code=501, content="telephony gateway is not fully configured")
 
@@ -63,9 +75,9 @@ async def plivo_answer(request: Request, call_id: str | None = None) -> Response
     query: dict[str, str] = {"call_uuid": call_uuid, "from": from_number, "to": to_number, "direction": direction}
     if call_id:
         query["call_id"] = call_id
-    stream_base = settings.public_base_url.replace("https://", "wss://").replace("http://", "ws://")
+    stream_base = base_url.replace("https://", "wss://").replace("http://", "ws://")
     stream_url = f"{stream_base}/plivo/stream?{urlencode(query)}"
-    status_callback_url = f"{settings.public_base_url}/plivo/status"
+    status_callback_url = f"{base_url}/plivo/status"
 
     xml = plivo_protocol.build_answer_xml(stream_url=stream_url, status_callback_url=status_callback_url)
     return Response(content=xml, media_type="text/xml")

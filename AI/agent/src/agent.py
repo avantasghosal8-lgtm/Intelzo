@@ -59,6 +59,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -85,6 +86,7 @@ from livekit.agents import (
 
 from backend_client import BackendClient
 from workflow_adapters import (
+    AnthropicFlowLLM,
     BackendActionDispatcher,
     BackendKnowledgeSearcher,
     BackendLookupExecutor,
@@ -113,6 +115,40 @@ def _backend_url() -> str | None:
 # Matches Backend/api's settings.service_token default — override both via
 # env var together outside dev.
 SERVICE_TOKEN = os.environ.get("SERVICE_TOKEN", "dev-only-service-token-change-in-production")
+
+
+# Mid-call language adaptation (2026-07-12): with STT on saarika's
+# language="unknown" auto-detect, the caller may speak English, Hindi, or
+# Tamil (or mix) and the transcript comes back in native script — but the
+# TTS target_language_code is fixed at call start. These two helpers close
+# that gap: detect the caller's language from the final transcript (script
+# ranges are unambiguous for hi/ta; Latin text stays on the current target,
+# which keeps romanized code-mix like "unga phone number sollunga" on
+# whatever voice-language the call is already in) and retarget the TTS so
+# the agent *speaks* the language Haiku will reply in.
+_SCRIPT_RANGES = (
+    (0x0B80, 0x0BFF, "ta-IN"),  # Tamil
+    (0x0900, 0x097F, "hi-IN"),  # Devanagari
+)
+
+# The languages a call is allowed to retarget its voice to — the brand's
+# supported set, not everything saarika can detect (a stray detection of a
+# fourth language shouldn't flip the agent's voice).
+_ADAPTIVE_TTS_LANGUAGES = {"en-IN", "hi-IN", "ta-IN"}
+
+
+def detect_indic_language(text: str) -> str | None:
+    """BCP-47 code for the dominant Indic script in `text`, else None."""
+    counts: dict[str, int] = {}
+    for ch in text:
+        cp = ord(ch)
+        for lo, hi, code in _SCRIPT_RANGES:
+            if lo <= cp <= hi:
+                counts[code] = counts.get(code, 0) + 1
+                break
+    if not counts:
+        return None
+    return max(counts, key=lambda k: counts[k])
 
 
 async def _load_runtime_config(entry_point: str, tenant_id: str | None) -> RuntimeConfig:
@@ -164,7 +200,14 @@ class CallContext:
 
     @classmethod
     def from_room(cls, ctx: JobContext) -> CallContext:
-        raw = ctx.room.metadata
+        # `ctx.room` (the rtc.Room) has no metadata until ctx.connect() —
+        # and this runs *before* connect, so reading only ctx.room.metadata
+        # silently routed every real PSTN call to the demo-tenant fallback
+        # below (found live 2026-07-12: callers got the demo clinic's Hindi
+        # greeting instead of their dialed number's flow). The dispatched
+        # job carries the room's server-side state — metadata included —
+        # before any connection exists.
+        raw = ctx.job.room.metadata or ctx.room.metadata
         if raw:
             try:
                 meta = json.loads(raw)
@@ -191,6 +234,63 @@ def _usage_provider_label(stage: str, provider: str) -> str:
     return f"sarvam_{stage}" if provider == "sarvam" else provider
 
 
+def _adaptive_tts_stream(agent: Agent, text, *, min_latin_chars: int = 24):
+    """Wraps a reply's text stream so the TTS speaks the language the reply
+    is *actually written in* — buffer just enough text to detect its script,
+    retarget the session TTS via `update_options`, then stream on.
+
+    Detecting from the agent's own reply (not the caller's transcript) is
+    deliberate: saarika's per-utterance language ID over 8kHz phone audio is
+    unreliable for short utterances (observed live 2026-07-12: Tamil speech
+    tagged Malayalam, then Odia), but the reply text the LLM produced is
+    ground truth for what the voice is about to say. Indic script decides
+    instantly; a Latin-only prefix of `min_latin_chars` decides en-IN."""
+
+    async def _gen():
+        update = getattr(agent.session.tts, "update_options", None)
+        if update is None:
+            async for chunk in text:
+                yield chunk
+            return
+
+        def _retarget(language: str) -> None:
+            if language not in _ADAPTIVE_TTS_LANGUAGES:
+                return
+            if getattr(agent, "_tts_reply_language", None) == language:
+                return
+            try:
+                update(target_language_code=language)
+            except Exception:
+                logger.exception("failed to retarget TTS language to %s", language)
+                return
+            agent._tts_reply_language = language
+            logger.info("reply language %s — TTS retargeted", language)
+
+        buffered: list[str] = []
+        decided = False
+        async for chunk in text:
+            if decided:
+                yield chunk
+                continue
+            buffered.append(chunk)
+            joined = "".join(buffered)
+            lang = detect_indic_language(joined)
+            if lang is None and len(joined) >= min_latin_chars:
+                lang = "en-IN"
+            if lang:
+                _retarget(lang)
+                decided = True
+                for piece in buffered:
+                    yield piece
+                buffered = []
+        if buffered:  # reply shorter than the Latin threshold
+            _retarget(detect_indic_language("".join(buffered)) or "en-IN")
+            for piece in buffered:
+                yield piece
+
+    return _gen()
+
+
 class Assistant(Agent):
     def __init__(self, cfg: RuntimeConfig, llm_instance) -> None:
         assert isinstance(cfg.flow, PromptFlowConfig)
@@ -198,6 +298,9 @@ class Assistant(Agent):
             llm=llm_instance,
             instructions=cfg.flow.system_prompt,
         )
+
+    async def tts_node(self, text, model_settings):
+        return Agent.default.tts_node(self, _adaptive_tts_stream(self, text), model_settings)
 
     # To add tools, use the @function_tool decorator, e.g.:
     # @function_tool
@@ -269,15 +372,31 @@ class WorkflowAssistant(Agent):
         self.engine_state = result.state
         return result.reply
 
+    async def tts_node(self, text, model_settings):
+        return Agent.default.tts_node(self, _adaptive_tts_stream(self, text), model_settings)
+
 
 def _build_workflow_engine(
     cfg: RuntimeConfig, backend: BackendClient | None, call_id: str | None
 ) -> Engine:
     assert isinstance(cfg.flow, WorkflowFlowConfig)
-    llm_params = cfg.llm.params if cfg.llm.provider == "sarvam" else {}
+    # The engine's turn LLM follows the tenant's own llm_provider choice —
+    # previously always SarvamFlowLLM regardless of config, which silently
+    # put Sarvam's 4–13s TTFT back into every live workflow turn even for
+    # tenants configured on Claude (found live 2026-07-12).
+    llm_params = cfg.llm.params
+    if cfg.llm.provider == "anthropic":
+        flow_llm = AnthropicFlowLLM(
+            model=llm_params.get("model", "claude-haiku-4-5"),
+            temperature=llm_params.get("temperature", 0.4),
+        )
+    else:
+        flow_llm = SarvamFlowLLM(
+            model=llm_params.get("model", "sarvam-30b"), temperature=llm_params.get("temperature", 0.4)
+        )
     return Engine(
         cfg.flow,
-        SarvamFlowLLM(model=llm_params.get("model", "sarvam-30b"), temperature=llm_params.get("temperature", 0.4)),
+        flow_llm,
         tenant_name=cfg.tenant_name,
         # None when no backend is configured (console/local-fallback mode,
         # same story as call-lifecycle/usage reporting above) — Engine's
@@ -293,7 +412,14 @@ def _build_workflow_engine(
 server = AgentServer()
 
 
-@server.rtc_session(agent_name="intelzo-agent")
+# No agent_name: registering a *named* agent puts the worker in explicit-
+# dispatch mode, where it only joins rooms that request that agent by name —
+# and nothing in this system (telephony gateway, embed tokens) issues such a
+# dispatch, so a named agent never joins any call (found live on the first
+# real PSTN call, 2026-07-12: bridge + caller audio in the room, agent
+# absent). Unnamed = automatic dispatch to every new room, which is correct
+# here: every room in this deployment is a call.
+@server.rtc_session()
 async def intelzo_agent(ctx: JobContext) -> None:
     call_context = CallContext.from_room(ctx)
 
@@ -326,6 +452,11 @@ async def intelzo_agent(ctx: JobContext) -> None:
     # §3): one span for the whole call, regardless of whether Backend/api
     # is configured — tracing and usage reporting are independent concerns.
     call_otel_span = start_call_span(tenant_id=cfg.tenant_id, endpoint_id=cfg.endpoint_id)
+    # Transcript items report started_ms *relative to this instant* —
+    # `transcripts.started_ms` is an int32 column meaning "offset into the
+    # call", and epoch milliseconds overflow it (found live 2026-07-12:
+    # every transcript-batch upload 500'd with asyncpg OverflowError).
+    call_started_at = time.time()
 
     stt_instance, llm_instance, tts_instance = build_pipeline(cfg)
 
@@ -334,9 +465,50 @@ async def intelzo_agent(ctx: JobContext) -> None:
         tts=tts_instance,
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(version="v1-mini"),
+            # The semantic turn detector supports Hindi but NOT Tamil — for
+            # unsupported languages its confidence stays low and endpointing
+            # drifts toward max_delay on every turn, which callers hear as
+            # dead air (observed live 2026-07-12; market guidance treats
+            # >1.5s gaps as broken). Tighter bounds trade a little
+            # cut-off-risk for consistently snappy turns.
+            endpointing={"min_delay": 0.4, "max_delay": 1.5},
         ),
         preemptive_generation=True,
     )
+
+    # --- call-sequence log ---------------------------------------------
+    # One greppable INFO line per conversational event ("call-seq"), with
+    # seconds since call start — enough to reconstruct the entire call
+    # timeline from the log alone: what was heard, what was said, how long
+    # each stage took, and whether the caller barged in (an agent
+    # speaking→listening transition while a reply was still playing).
+    def _seq(event: str, detail: str = "") -> None:
+        logger.info("call-seq +%06.2fs %s %s", time.time() - call_started_at, event, detail)
+
+    session.on(
+        "user_input_transcribed",
+        lambda ev: _seq("user_said", f"lang={ev.language} text={ev.transcript!r}") if ev.is_final else None,
+    )
+    session.on(
+        "conversation_item_added",
+        lambda ev: _seq(
+            "item_added",
+            f"role={getattr(ev.item, 'role', '?')} text={(getattr(ev.item, 'text_content', '') or '')[:160]!r}",
+        ),
+    )
+    session.on("agent_state_changed", lambda ev: _seq("agent_state", f"{ev.old_state}->{ev.new_state}"))
+    session.on("user_state_changed", lambda ev: _seq("user_state", f"{ev.old_state}->{ev.new_state}"))
+    session.on(
+        "speech_created",
+        lambda ev: _seq("speech_created", f"source={getattr(ev, 'source', '?')}"),
+    )
+
+    # Mid-call language adaptation happens in the agents' tts_node override
+    # (`_adaptive_tts_stream`): the voice follows the language each reply is
+    # actually written in. An earlier approach retargeted on the *caller's*
+    # transcript language instead — abandoned because saarika's per-utterance
+    # language ID over phone audio misfires on short utterances (Tamil
+    # tagged as Malayalam/Odia live, 2026-07-12), flip-flopping the voice.
 
     backend_url = _backend_url()
     backend: BackendClient | None = None
@@ -369,6 +541,21 @@ async def intelzo_agent(ctx: JobContext) -> None:
 
     def _on_metrics_collected(ev: MetricsCollectedEvent) -> None:
         m = ev.metrics
+        # Latency decomposition, one line per stage per turn — together with
+        # the call-seq lines this makes "where did the silence come from"
+        # answerable from the log alone: EOU delay (how long endpointing
+        # waited after the caller stopped) + LLM ttft + TTS ttfb ≈ the gap
+        # the caller hears. InterruptionMetrics = barge-in occurrences.
+        if isinstance(m, metrics.EOUMetrics):
+            _seq("latency-eou", f"end_of_utterance_delay={m.end_of_utterance_delay:.2f}s transcription_delay={m.transcription_delay:.2f}s")
+            return
+        if isinstance(m, metrics.InterruptionMetrics):
+            _seq("barge-in", f"{m}")
+            return
+        if isinstance(m, metrics.LLMMetrics):
+            _seq("latency-llm", f"ttft={m.ttft:.2f}s duration={m.duration:.2f}s tokens={m.total_tokens}")
+        elif isinstance(m, metrics.TTSMetrics):
+            _seq("latency-tts", f"ttfb={m.ttfb:.2f}s duration={m.duration:.2f}s")
         if isinstance(m, metrics.STTMetrics):
             provider = _usage_provider_label("stt", cfg.stt.provider)
             metric_name, quantity = "stt_seconds", m.audio_duration
@@ -419,7 +606,7 @@ async def intelzo_agent(ctx: JobContext) -> None:
                 "seq": i,
                 "speaker": "agent" if item.role == "assistant" else "user",
                 "text": item.text_content or "",
-                "started_ms": int(item.created_at * 1000),
+                "started_ms": max(0, int((item.created_at - call_started_at) * 1000)),
             }
             for i, item in enumerate(session.history.items)
             if isinstance(item, llm_base.ChatMessage) and item.role in ("assistant", "user")

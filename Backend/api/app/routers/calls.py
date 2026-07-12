@@ -241,6 +241,11 @@ async def get_recording_url(
     db: AsyncSession = Depends(auth_lib.get_db),
 ) -> RecordingUrlOut:
     call = await _get_call_or_404(db, call_id, user)
+    # Plivo-hosted recordings (routers/internal.py starts them on answer)
+    # store the provider's own https URL in recording_s3_key — serve it
+    # as-is, no object storage needed.
+    if call.recording_s3_key and call.recording_s3_key.startswith("http"):
+        return RecordingUrlOut(url=call.recording_s3_key)
     if not is_configured():
         # Honest stub (document/Phases/phase-3-portal-and-embed.md decision):
         # no object storage exists yet (self-hosted, deferred by the user) —

@@ -74,7 +74,15 @@ class RoomBridge:
     async def connect(self, *, livekit_url: str, token: str) -> None:
         await self._room.connect(livekit_url, token, options=rtc.RoomOptions(auto_subscribe=True))
         track = rtc.LocalAudioTrack.create_audio_track("pstn-caller-audio", self._source)
-        await self._room.local_participant.publish_track(track)
+        # SOURCE_MICROPHONE is load-bearing: AgentSession's room input only
+        # attaches audio from microphone-sourced tracks — published without
+        # it, the agent never hears the caller (found live 2026-07-12:
+        # greeting played, then one-way deafness; agent logged "input stream
+        # detached, source: SOURCE_UNKNOWN, accepted_sources:
+        # ['SOURCE_MICROPHONE']").
+        await self._room.local_participant.publish_track(
+            track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
+        )
 
     async def disconnect(self) -> None:
         if self._agent_audio_task is not None:

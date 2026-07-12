@@ -28,7 +28,9 @@ from ..db import service_session
 from ..logging_config import call_id_var, tenant_id_var
 from ..metrics import active_calls, usage_ingest_lag_seconds
 from ..models import Automation, Call, CallAnalysis, CallCapture, CallFlow, Connector, Tenant, Transcript, UsageEvent
+from ..plivo_client import start_recording
 from ..retention import purge_expired_recordings
+from ..settings import settings
 from ..rollup import rollup_current_month, rollup_usage_for_month
 from ..schemas import (
     InternalActionDispatchIn,
@@ -103,6 +105,30 @@ async def update_call(call_id: uuid.UUID, body: InternalCallUpdate) -> None:
         )
         for field, value in update_fields.items():
             setattr(call, field, value)
+
+        # A PSTN call being marked answered is the moment to start recording
+        # it — the gateway names its LiveKit rooms "pstn-{plivo_call_uuid}",
+        # so the Plivo call UUID is recoverable here without any new plumbing.
+        # Plivo hosts the recording and returns its URL synchronously; the
+        # recording-url route knows to serve an http(s) value directly
+        # (recordings otherwise live in object storage, which this
+        # deployment doesn't have yet). Fail-soft: recording trouble must
+        # never break the call-lifecycle update itself.
+        if (
+            "answered_at" in update_fields
+            and call.recording_s3_key is None
+            and call.livekit_room
+            and call.livekit_room.startswith("pstn-")
+            and settings.plivo_auth_id
+            and settings.plivo_auth_token
+        ):
+            recording_url = await start_recording(
+                auth_id=settings.plivo_auth_id,
+                auth_token=settings.plivo_auth_token,
+                call_uuid=call.livekit_room.removeprefix("pstn-"),
+            )
+            if recording_url:
+                call.recording_s3_key = recording_url
         if call.answered_at and call.ended_at:
             call.duration_seconds = int((call.ended_at - call.answered_at).total_seconds())
             # Phase 5 (document/Phases/phase-5-usage-billing-and-costs.md §6

@@ -69,7 +69,14 @@ def build_pipeline(cfg: RuntimeConfig) -> tuple[stt_base.STT, llm_base.LLM, tts_
 def _build_stt(cfg: RuntimeConfig) -> stt_base.STT:
     provider = cfg.stt.provider
     if provider == "sarvam":
-        return sarvam.STT(language=cfg.language, **cfg.stt.params)
+        # params may override the shared cfg.language — e.g. language
+        # "unknown" turns on saarika's per-utterance auto-detect so one
+        # endpoint understands English/Hindi/Tamil callers alike, while
+        # cfg.language keeps meaning "the call's default/greeting language"
+        # for TTS and whisper.
+        params = dict(cfg.stt.params)
+        language = params.pop("language", cfg.language)
+        return sarvam.STT(language=language, **params)
     if provider == "whisper":
         return openai_plugin.STT(
             base_url=f"{_WHISPER_SERVICE_URL}/v1",
@@ -96,7 +103,12 @@ def _build_llm(cfg: RuntimeConfig) -> llm_base.LLM:
 def _build_tts(cfg: RuntimeConfig) -> tts_base.TTS:
     provider = cfg.tts.provider
     if provider == "sarvam":
-        return sarvam.TTS(target_language_code=cfg.language, **cfg.tts.params)
+        # Same override seam as _build_stt — and the agent may further
+        # retarget this at runtime via tts.update_options() when a caller
+        # switches language mid-call (bulbul v2 speakers are multilingual).
+        params = dict(cfg.tts.params)
+        target = params.pop("target_language_code", cfg.language)
+        return sarvam.TTS(target_language_code=target, **params)
     if provider == "indic_tts":
         return IndicTTS(**cfg.tts.params)
     raise ValueError(f"Unknown TTS provider: {provider!r}")

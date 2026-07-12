@@ -27,6 +27,21 @@ def test_answer_returns_501_when_not_configured(client, monkeypatch):
     assert resp.status_code == 501
 
 
+def test_answer_uses_request_host_when_https_proxied(client, monkeypatch):
+    """With redundant tunnels + Plivo fallback_answer_url, each tunnel must
+    answer with a stream URL pointing at itself — a static PUBLIC_BASE_URL
+    would name a tunnel that may be the one that just died."""
+    monkeypatch.setattr(settings, "public_base_url", "https://gateway.example.com")
+    resp = client.post(
+        "/plivo/answer",
+        data={"CallUUID": "call-1", "From": "+911234567890", "To": "+919876543210", "Direction": "inbound"},
+        headers={"host": "backup-tunnel.trycloudflare.com", "x-forwarded-proto": "https"},
+    )
+    assert resp.status_code == 200
+    assert "wss://backup-tunnel.trycloudflare.com/plivo/stream?" in resp.text
+    assert 'statusCallbackUrl="https://backup-tunnel.trycloudflare.com/plivo/status"' in resp.text
+
+
 def test_answer_returns_stream_xml(client, monkeypatch):
     monkeypatch.setattr(settings, "public_base_url", "https://gateway.example.com")
     resp = client.post(

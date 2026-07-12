@@ -241,7 +241,13 @@ async def test_publish_blocked_by_workflow_validation_issues(client, seeded_tena
 # -- simulate --------------------------------------------------------------
 
 
-async def test_simulate_501_when_sarvam_not_configured(client, seeded_tenant):
+async def test_simulate_501_when_sarvam_not_configured(client, seeded_tenant, monkeypatch):
+    from app.settings import settings
+
+    # Pin both LLM keys blank — the dev box's .env.local may carry real ones
+    # (this test asserts the unconfigured-deployment gate, not the ambient env).
+    monkeypatch.setattr(settings, "sarvam_api_key", "")
+    monkeypatch.setattr(settings, "anthropic_api_key", "")
     create_resp = await client.post(
         "/call-flows", headers=seeded_tenant.auth_headers, json={"name": "wf", "flow_json": _workflow_flow_json()}
     )

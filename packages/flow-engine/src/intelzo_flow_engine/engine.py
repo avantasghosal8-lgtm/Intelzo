@@ -522,9 +522,21 @@ class Engine:
             if isinstance(node, ConversationNode):
                 trace.append(f"conversation:{node.id} (opening)")
                 state.current_node = node.id
-                opening = await self._llm_opening(node, state)
-                state.history.append({"role": "assistant", "content": opening})
-                spoken.append(opening)
+                # An opening line is decoration on top of whatever was
+                # already spoken (greeting/previous node) — a transient LLM
+                # failure here must degrade to skipping it, never propagate:
+                # live, an exception at this point crashes the agent job
+                # into dead air before the caller hears anything (observed
+                # 2026-07-12). The next caller utterance drives a normal
+                # `step()`, which has its own repair path.
+                try:
+                    opening = await self._llm_opening(node, state)
+                except Exception:
+                    trace.append(f"conversation:{node.id} (opening failed — skipped)")
+                    opening = ""
+                if opening:
+                    state.history.append({"role": "assistant", "content": opening})
+                    spoken.append(opening)
                 return "\n\n".join(spoken), state
 
             if isinstance(node, EndNode):
@@ -726,13 +738,15 @@ class Engine:
             system = (
                 f"{persona}\n\nCurrent objective: {node.objective}. You are trying to collect "
                 f"these details from the caller: {', '.join(node.collect)}.\n\n"
-                "Reply with strict JSON only, no markdown fences: "
+                "Reply with strict JSON only — no markdown fences, no text before or "
+                "after the JSON object, and never repeat your reply outside it: "
                 f'{{"reply": "<what you say to the caller>", "variables": {{{fields}}}}}'
             )
         else:
             system = (
                 f"{persona}\n\nCurrent objective: {node.objective}.\n\n"
-                'Reply with strict JSON only, no markdown fences: {"reply": "<what you say to the caller>"}'
+                "Reply with strict JSON only — no markdown fences, no text before or "
+                'after the JSON object: {"reply": "<what you say to the caller>"}'
             )
         raw = await self.llm.complete(system=self._system_with_knowledge(system, state), messages=state.history[-10:])
         return self._parse_turn_json(raw, node.collect)
@@ -756,14 +770,35 @@ class Engine:
             cleaned = cleaned.strip("`")
             if cleaned.lower().startswith("json"):
                 cleaned = cleaned[4:]
-        try:
-            data = json.loads(cleaned)
-            reply = str(data.get("reply", "")).strip() or raw.strip()
+        # Candidate JSON payloads, most-faithful first. Beyond the plain
+        # contract shape, some models (observed live with Claude Haiku,
+        # 2026-07-12) prepend the spoken reply as prose and *then* attach the
+        # JSON in a ```-fence — the old parser only stripped a fence at the
+        # very start, so the whole blob (prose + JSON) fell through to the
+        # repair path and got read aloud to the caller, JSON braces and all.
+        candidates = [cleaned]
+        fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.DOTALL)
+        if fenced:
+            candidates.append(fenced.group(1))
+        first_brace, last_brace = raw.find("{"), raw.rfind("}")
+        if first_brace != -1 and last_brace > first_brace:
+            candidates.append(raw[first_brace : last_brace + 1])
+        for candidate in candidates:
+            try:
+                data = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            reply = str(data.get("reply", "")).strip()
+            if not reply:
+                # A parsed object with no usable reply: fall back to the text
+                # *outside* the JSON if there is any, never the JSON itself.
+                prose = raw[:first_brace].strip() if first_brace != -1 else ""
+                reply = prose or raw.strip()
             raw_vars = data.get("variables", {})
             variables = raw_vars if isinstance(raw_vars, dict) else {}
             return reply, {k: v for k, v in variables.items() if k in collect}
-        except (json.JSONDecodeError, AttributeError):
-            # Repair path: the model didn't follow the JSON contract — treat
-            # the whole reply as user-facing text rather than failing the
-            # conversation outright.
-            return raw.strip(), {}
+        # Repair path: no parseable JSON anywhere — treat the whole reply as
+        # user-facing text rather than failing the conversation outright.
+        return raw.strip(), {}

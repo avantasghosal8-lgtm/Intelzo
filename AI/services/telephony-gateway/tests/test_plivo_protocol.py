@@ -95,3 +95,23 @@ def test_build_answer_xml_contains_stream_and_callback():
     assert 'keepCallAlive="true"' in xml
     assert "wss://gateway.example.com/plivo/stream?call_uuid=abc" in xml
     assert 'statusCallbackUrl="https://gateway.example.com/plivo/status"' in xml
+
+
+def test_build_answer_xml_escapes_query_param_ampersands():
+    """A multi-param stream URL carries bare '&' separators — invalid inside
+    XML text. Plivo rejects the document outright (hangup cause "Invalid
+    Answer XML", observed on this codebase's first live call, 2026-07-12),
+    so they must come out as '&amp;' and the document must parse."""
+    import xml.etree.ElementTree as ET
+
+    xml = plivo_protocol.build_answer_xml(
+        stream_url="wss://gw.example.com/plivo/stream?call_uuid=abc&from=%2B911234&to=912269980271&direction=inbound",
+        status_callback_url="https://gw.example.com/plivo/status?a=1&b=2",
+    )
+    assert "&from=" not in xml
+    assert "&amp;from=" in xml
+    root = ET.fromstring(xml)  # would raise on any bare '&'
+    stream = root.find("Stream")
+    # Escaping must round-trip: the parsed values equal the original URLs.
+    assert stream.text == "wss://gw.example.com/plivo/stream?call_uuid=abc&from=%2B911234&to=912269980271&direction=inbound"
+    assert stream.get("statusCallbackUrl") == "https://gw.example.com/plivo/status?a=1&b=2"

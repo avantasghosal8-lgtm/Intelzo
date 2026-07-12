@@ -37,4 +37,12 @@ class SarvamLLM:
             resp = await client.post(_SARVAM_CHAT_COMPLETIONS_URL, json=payload, headers=headers)
             resp.raise_for_status()
             data = resp.json()
-        return data["choices"][0]["message"]["content"]
+        content = data["choices"][0]["message"]["content"]
+        if not content:
+            # sarvam-30b can burn its whole token budget on reasoning_content
+            # and return content=null with HTTP 200 (finish_reason="length") —
+            # surface it as a clean failure instead of letting a None reach
+            # callers that expect str (observed live 2026-07-12: the flow
+            # simulator 500'd on `raw.strip()`).
+            raise RuntimeError("Sarvam returned an empty completion (reasoning consumed the token budget)")
+        return content

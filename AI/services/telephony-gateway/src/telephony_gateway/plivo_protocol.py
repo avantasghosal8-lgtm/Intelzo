@@ -12,6 +12,7 @@ import base64
 import json
 from dataclasses import dataclass
 from typing import Any
+from xml.sax.saxutils import escape, quoteattr
 
 
 @dataclass
@@ -108,14 +109,19 @@ def build_answer_xml(*, stream_url: str, status_callback_url: str) -> str:
     Stream pointed at this gateway (document/Phases/phase-4-telephony-and-sip.md
     §4.1). keepCallAlive="true" is required or the call ends the instant the
     stream starts; contentType is native telephony μ-law/8kHz so Plivo does
-    no transcoding on its side."""
+    no transcoding on its side.
+
+    Both URLs must be XML-escaped: the stream URL carries urlencode()'d
+    query params whose bare '&' separators are invalid XML — Plivo rejects
+    the whole document with hangup cause "Invalid Answer XML" (found live
+    on this codebase's first-ever real call, 2026-07-12)."""
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
         '<Stream bidirectional="true" keepCallAlive="true" '
         'contentType="audio/x-mulaw;rate=8000" '
-        f'statusCallbackUrl="{status_callback_url}">'
-        f"{stream_url}"
+        f"statusCallbackUrl={quoteattr(status_callback_url)}>"
+        f"{escape(stream_url)}"
         "</Stream>"
         "</Response>"
     )

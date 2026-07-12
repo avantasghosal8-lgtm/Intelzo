@@ -89,6 +89,74 @@ async def test_json_repair_path_when_llm_ignores_contract():
 
 
 @pytest.mark.asyncio
+async def test_prose_followed_by_fenced_json_never_speaks_the_json():
+    """Observed live with Claude Haiku (2026-07-12): the model prepends the
+    spoken reply as prose, then attaches the whole contract object in a
+    ```json fence — callers heard the raw JSON read aloud."""
+    prose_plus_fence = (
+        'சரி! தமிழ்ல பேசறேன்.\n\n'
+        '```json\n'
+        '{"reply": "சரி! தமிழ்ல பேசறேன்.", "variables": {"customer_name": "Adrik"}}\n'
+        '```'
+    )
+    llm = FakeLLM(responses=["Opening line.", prose_plus_fence])
+    engine = Engine(_simple_flow(), llm)
+    started = await engine.start()
+
+    result = await engine.step(started.state, "hello")
+    # collecting the variable completes this one-node flow, so the end
+    # node's closing is appended — the load-bearing assertions are that the
+    # spoken text starts with the model's actual reply and no JSON leaks.
+    assert result.reply.startswith("சரி! தமிழ்ல பேசறேன்.")
+    assert "```" not in result.reply
+    assert "{" not in result.reply
+    assert result.state.variables["customer_name"] == "Adrik"
+
+
+@pytest.mark.asyncio
+async def test_bare_json_after_prose_without_fence_parses_too():
+    prose_plus_bare = (
+        "Sure, noted!\n"
+        '{"reply": "Got it — what days work best?", "variables": {"customer_name": "Adrik"}}'
+    )
+    llm = FakeLLM(responses=["Opening line.", prose_plus_bare])
+    engine = Engine(_simple_flow(), llm)
+    started = await engine.start()
+
+    result = await engine.step(started.state, "hello")
+    assert result.reply.startswith("Got it — what days work best?")
+    assert "{" not in result.reply
+    assert result.state.variables["customer_name"] == "Adrik"
+
+
+@pytest.mark.asyncio
+async def test_opening_llm_failure_degrades_to_greeting_only():
+    """A transient LLM failure on the opening line must never propagate —
+    live, it crashed the agent job into dead air before the caller heard
+    anything (2026-07-12). The greeting still plays; the conversation
+    recovers on the caller's first utterance."""
+
+    class FailingOnceLLM:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, *, system: str, messages):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("Anthropic returned an empty completion")
+            return json.dumps({"reply": "And your name?", "variables": {"customer_name": None}})
+
+    engine = Engine(_simple_flow(), FailingOnceLLM())
+    started = await engine.start()
+    assert "Hi, thanks for calling!" in started.reply  # greeting survived
+    assert not started.state.done
+    assert any("opening failed" in t for t in started.trace)
+
+    result = await engine.step(started.state, "hello?")
+    assert result.reply == "And your name?"  # recovered on the next turn
+
+
+@pytest.mark.asyncio
 async def test_step_after_done_raises():
     llm = FakeLLM(
         responses=["Opening line.", json.dumps({"reply": "bye", "variables": {"customer_name": "A"}})]

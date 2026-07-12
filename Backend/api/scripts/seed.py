@@ -238,9 +238,13 @@ async def seed() -> None:
                     id=DEMO_VOICE_CONFIG_ID,
                     tenant_id=DEMO_TENANT_ID,
                     name="default",
-                    language="hi-IN",
+                    # en-IN = the call's default/greeting language; STT runs
+                    # saarika's language="unknown" per-utterance auto-detect
+                    # and the agent retargets TTS mid-call when the caller
+                    # switches to Hindi/Tamil (agent.py, 2026-07-12).
+                    language="en-IN",
                     stt_provider="sarvam",
-                    stt_params={"model": "saarika:v2.5"},
+                    stt_params={"model": "saarika:v2.5", "language": "unknown"},
                     tts_provider="sarvam",
                     tts_params={"model": "bulbul:v2", "speaker": "anushka"},
                     llm_provider="anthropic",

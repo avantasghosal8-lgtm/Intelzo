@@ -20,6 +20,22 @@ class PlivoCallResult:
     error: str | None
 
 
+async def start_recording(*, auth_id: str, auth_token: str, call_uuid: str) -> str | None:
+    """Plivo's record-an-ongoing-call API — returns the Plivo-hosted
+    recording URL (the response carries it synchronously), or None on any
+    failure. Fail-soft by design: a recording problem must never affect the
+    call itself."""
+    url = f"https://api.plivo.com/v1/Account/{auth_id}/Call/{call_uuid}/Record/"
+    try:
+        async with httpx.AsyncClient(timeout=10.0, auth=(auth_id, auth_token)) as client:
+            resp = await client.post(url, json={"file_format": "mp3"})
+        if 200 <= resp.status_code < 300:
+            return resp.json().get("url")
+    except httpx.HTTPError:
+        pass
+    return None
+
+
 async def place_call(
     *,
     auth_id: str,

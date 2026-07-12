@@ -16,7 +16,8 @@ from intelzo_flow_engine import Engine, EngineState, validate_workflow
 from intelzo_schemas import FlowConfig, WorkflowFlowConfig
 
 from .. import auth as auth_lib
-from ..models import CallCapture, CallFlow, Connector, Tenant, TelephonyEndpoint
+from ..anthropic_llm import AnthropicLLM
+from ..models import CallCapture, CallFlow, Connector, Tenant, TelephonyEndpoint, VoiceConfig
 from ..redis_client import redis
 from ..sarvam_llm import SarvamLLM
 from ..schemas import (
@@ -278,18 +279,43 @@ async def simulate_call_flow(
     infra. Session state round-trips through Redis (TTL 30 min) between HTTP
     turns, keyed by a server-issued session_id, not the flow's own id (a
     tenant could simulate several concurrent sessions against one flow)."""
-    if not settings.sarvam_api_key:
-        raise HTTPException(status_code=501, detail="Sarvam LLM is not configured for this deployment")
-
     cf = await _get_or_404(db, call_flow_id, user)
     if cf.flow_json.get("type") != "workflow":
         raise HTTPException(status_code=400, detail="simulate is only available for workflow-type flows")
+
+    # The simulator runs whichever LLM the tenant's default voice config
+    # names, so a portal preview matches what a live call would use —
+    # falling back to Sarvam (the original hardcoded choice) when no
+    # default voice config exists or its provider has no simulator client.
+    default_vc = (
+        (
+            await db.execute(
+                select(VoiceConfig).where(
+                    VoiceConfig.tenant_id == uuid.UUID(user.tenant_id), VoiceConfig.is_default.is_(True)
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if default_vc is not None and default_vc.llm_provider == "anthropic":
+        if not settings.anthropic_api_key:
+            raise HTTPException(status_code=501, detail="Anthropic LLM is not configured for this deployment")
+        llm_params = default_vc.llm_params or {}
+        llm_client = AnthropicLLM(
+            model=llm_params.get("model", "claude-haiku-4-5"),
+            temperature=llm_params.get("temperature", 0.4),
+        )
+    else:
+        if not settings.sarvam_api_key:
+            raise HTTPException(status_code=501, detail="Sarvam LLM is not configured for this deployment")
+        llm_client = SarvamLLM()
 
     flow = WorkflowFlowConfig.model_validate(cf.flow_json)
     tenant = await db.get(Tenant, uuid.UUID(user.tenant_id))
     engine = Engine(
         flow,
-        SarvamLLM(),
+        llm_client,
         tenant_name=tenant.name if tenant else "",
         knowledge_searcher=_SimulateKnowledgeSearcher(db, uuid.UUID(user.tenant_id)),
         lookup_executor=_SimulateLookupExecutor(db),

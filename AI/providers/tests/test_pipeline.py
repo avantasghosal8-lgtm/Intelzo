@@ -64,6 +64,19 @@ def test_build_pipeline_selects_anthropic_llm_for_haiku_swap():
     assert isinstance(llm, anthropic_plugin.LLM) and isinstance(llm, llm_base.LLM)
 
 
+def test_stt_params_language_overrides_shared_config_language():
+    # language="unknown" = saarika per-utterance auto-detect (the
+    # multilingual-caller setup) — must not clash with the shared
+    # cfg.language that TTS still uses as its default target.
+    stt, _, tts = build_pipeline(
+        _cfg(
+            language="en-IN",
+            stt=ProviderConfig(provider="sarvam", params={"model": "saarika:v2.5", "language": "unknown"}),
+        )
+    )
+    assert isinstance(stt, sarvam.STT) and isinstance(tts, sarvam.TTS)
+
+
 def test_build_pipeline_unknown_provider_raises_value_error():
     with pytest.raises(ValueError):
         build_pipeline(_cfg(stt=ProviderConfig(provider="not-a-real-provider", params={})))

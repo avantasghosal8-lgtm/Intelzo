@@ -84,6 +84,12 @@ class Settings(BaseSettings):
     # AI/agent's — treat each service's credential as independently rotatable.
     sarvam_api_key: str = ""
 
+    # Needed when a tenant's voice config selects llm_provider="anthropic" —
+    # the simulator resolves the tenant's own LLM choice so a portal preview
+    # matches what a live call would use. Same blank/501 pattern as
+    # sarvam_api_key above.
+    anthropic_api_key: str = ""
+
     # Phase 3.4 (document/Phases/phase-3.4-connectors-and-actions.md): Fernet
     # key encrypting connector credentials at rest. Blank = connector
     # creation returns 501 (same gating pattern as everything else in this
