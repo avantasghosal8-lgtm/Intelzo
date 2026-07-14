@@ -65,6 +65,55 @@ _DATETIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ]([01]?\d|2[0-3]):([0-5]\d)(?
 _YES_WORDS = {"yes", "yeah", "yep", "yup", "correct", "right", "confirm", "confirmed", "sure", "ok", "okay", "true"}
 _NO_WORDS = {"no", "nope", "wrong", "incorrect", "nah", "false"}
 
+# Script ranges → the language name used in the mirror-language directive
+# (_caller_language_directive). A static persona rule ("reply in the
+# caller's language") proved too weak live — models kept replying in
+# English to native-script Tamil (observed 2026-07-13); an explicit
+# per-turn directive derived from the caller's last message is deterministic.
+_SCRIPT_LANGUAGES = (
+    ((0x0B80, 0x0BFF), "Tamil"),
+    ((0x0900, 0x097F), "Hindi"),
+)
+
+
+def _caller_language_directive(state: EngineState) -> str:
+    """An explicit reply-language instruction for the established
+    conversation language — a majority vote over the last few caller turns,
+    not just the newest one. Telephone STT intermittently renders an
+    utterance in an entirely wrong script (Tamil speech transcribed as
+    Gurmukhi/Malayalam/Odia, observed live 2026-07-13, which flipped the
+    agent into Punjabi mid-booking); unsupported scripts get no vote, so a
+    single garbage transcription can't flip the language, while a genuine
+    switch (consistent new-script turns, or a clearly Latin/English
+    message) still takes effect."""
+    recent_user = [m.get("content", "") for m in state.history if m.get("role") == "user"][-4:]
+    if not recent_user:
+        return ""
+    # A substantial, clearly-Latin newest message means the caller switched
+    # (back) to English — drop the directive and let the persona's default
+    # language rules apply. Short Latin fillers ("ok") don't count.
+    newest = recent_user[-1]
+    if len(newest) >= 12 and all(ord(ch) < 0x0900 for ch in newest):
+        return ""
+    counts: dict[str, int] = {}
+    for weight, content in ((2 if i == len(recent_user) - 1 else 1, c) for i, c in enumerate(recent_user)):
+        for ch in content:
+            cp = ord(ch)
+            for (lo, hi), language in _SCRIPT_LANGUAGES:
+                if lo <= cp <= hi:
+                    counts[language] = counts.get(language, 0) + weight
+                    break
+    if not counts:
+        return ""
+    language = max(counts, key=lambda k: counts[k])
+    return (
+        f"\n\nIMPORTANT: this conversation is in {language}. Write the reply in "
+        f"{language}, in {language} script — even if the caller's latest message "
+        "was transcribed in some other script (telephone transcription noise). "
+        "Widely used English words (chess, class, booking, timing) may stay in "
+        "English inside the sentence, matching natural spoken code-mixing."
+    )
+
 
 def _resolve_response_path(response: dict[str, Any], path: str) -> tuple[bool, Any]:
     """Walks a dot/bracket path through a lookup response. Returns
@@ -737,7 +786,10 @@ class Engine:
             fields = ", ".join(self._collect_field_hint(c) for c in node.collect)
             system = (
                 f"{persona}\n\nCurrent objective: {node.objective}. You are trying to collect "
-                f"these details from the caller: {', '.join(node.collect)}.\n\n"
+                f"these details from the caller: {', '.join(node.collect)}.\n"
+                "If a detail you asked for was not understood, briefly acknowledge you may "
+                "have misheard and rephrase the question differently — never repeat the "
+                "same wording twice.\n\n"
                 "Reply with strict JSON only — no markdown fences, no text before or "
                 "after the JSON object, and never repeat your reply outside it: "
                 f'{{"reply": "<what you say to the caller>", "variables": {{{fields}}}}}'
@@ -748,6 +800,7 @@ class Engine:
                 "Reply with strict JSON only — no markdown fences, no text before or "
                 'after the JSON object: {"reply": "<what you say to the caller>"}'
             )
+        system += _caller_language_directive(state)
         raw = await self.llm.complete(system=self._system_with_knowledge(system, state), messages=state.history[-10:])
         return self._parse_turn_json(raw, node.collect)
 

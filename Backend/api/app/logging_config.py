@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
@@ -71,12 +72,29 @@ class JsonFormatter(logging.Formatter):
 def configure_logging(level: int = logging.INFO) -> None:
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
+    handlers: list[logging.Handler] = [handler]
+    # Durable, date-rotated local file (set INTELZO_LOG_DIR to enable) — the
+    # console stream is truncated on every dev restart; this keeps the same
+    # JSON lines (tenant_id/call_id correlation included) across restarts,
+    # one file per day, 14 days kept. Same env convention as AI/agent and
+    # the telephony gateway.
+    log_dir = os.environ.get("INTELZO_LOG_DIR", "")
+    if log_dir:
+        from logging.handlers import TimedRotatingFileHandler
+        from pathlib import Path
+
+        Path(log_dir).mkdir(parents=True, exist_ok=True)
+        file_handler = TimedRotatingFileHandler(
+            Path(log_dir) / "backend-api.log", when="midnight", backupCount=14, encoding="utf-8"
+        )
+        file_handler.setFormatter(JsonFormatter())
+        handlers.append(file_handler)
     root = logging.getLogger()
-    root.handlers = [handler]
+    root.handlers = handlers
     root.setLevel(level)
     # uvicorn's own loggers otherwise attach their own default formatter/handler
     # (double-logs, plain text) — route them through the same JSON handler.
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         uv_logger = logging.getLogger(name)
-        uv_logger.handlers = [handler]
+        uv_logger.handlers = handlers
         uv_logger.propagate = False

@@ -65,7 +65,7 @@ from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
-from intelzo_flow_engine import Engine, EngineState
+from intelzo_flow_engine import Engine, EngineState, render_template
 from intelzo_providers.pipeline import build_pipeline
 from intelzo_providers.tracing import configure_tracing, end_call_span, record_stage_span, start_call_span
 from intelzo_schemas import PromptFlowConfig, RuntimeConfig, WorkflowFlowConfig
@@ -97,6 +97,24 @@ logger = logging.getLogger("agent")
 
 load_dotenv(".env.local")
 configure_tracing("intelzo-agent")
+
+# Durable, date-rotated local log (set INTELZO_LOG_DIR to enable): every
+# call's full call-seq timeline + latency lines survive process restarts,
+# unlike the nohup-truncated console logs — the debugging record for "why
+# did that call behave that way" (asked for after a week of live-call
+# debugging, 2026-07-14). One file per service, rotated at midnight, 14
+# days kept (agent.log, agent.log.2026-07-13, ...).
+_log_dir = os.environ.get("INTELZO_LOG_DIR", "")
+if _log_dir:
+    from logging.handlers import TimedRotatingFileHandler
+
+    Path(_log_dir).mkdir(parents=True, exist_ok=True)
+    _fh = TimedRotatingFileHandler(
+        Path(_log_dir) / "agent.log", when="midnight", backupCount=14, encoding="utf-8"
+    )
+    _fh.setLevel(logging.INFO)
+    _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logging.getLogger().addHandler(_fh)
 
 # Phase 2 has per-tenant data now, but not yet per-call *routing* (that's
 # telephony/portal, later phases) — hardcode the one demo tenant+endpoint
@@ -266,6 +284,12 @@ def _adaptive_tts_stream(agent: Agent, text, *, min_latin_chars: int = 24):
             agent._tts_reply_language = language
             logger.info("reply language %s — TTS retargeted", language)
 
+        def _mostly_ascii(s: str) -> bool:
+            # en-IN retargeting must require genuinely-Latin text: a reply in
+            # an unsupported script (e.g. Gurmukhi from upstream STT noise)
+            # is neither Tamil/Hindi nor English — leave the current voice.
+            return bool(s) and sum(ch.isascii() for ch in s) / len(s) > 0.8
+
         buffered: list[str] = []
         decided = False
         async for chunk in text:
@@ -275,7 +299,7 @@ def _adaptive_tts_stream(agent: Agent, text, *, min_latin_chars: int = 24):
             buffered.append(chunk)
             joined = "".join(buffered)
             lang = detect_indic_language(joined)
-            if lang is None and len(joined) >= min_latin_chars:
+            if lang is None and len(joined) >= min_latin_chars and _mostly_ascii(joined):
                 lang = "en-IN"
             if lang:
                 _retarget(lang)
@@ -284,7 +308,10 @@ def _adaptive_tts_stream(agent: Agent, text, *, min_latin_chars: int = 24):
                     yield piece
                 buffered = []
         if buffered:  # reply shorter than the Latin threshold
-            _retarget(detect_indic_language("".join(buffered)) or "en-IN")
+            tail = "".join(buffered)
+            lang = detect_indic_language(tail) or ("en-IN" if _mostly_ascii(tail) else None)
+            if lang:
+                _retarget(lang)
             for piece in buffered:
                 yield piece
 
@@ -368,9 +395,40 @@ class WorkflowAssistant(Agent):
     async def llm_node(self, chat_ctx: llm_base.ChatContext, tools: list, model_settings) -> str:
         assert self.engine_state is not None, "start_engine() must run before the first turn"
         user_text = _last_user_text(chat_ctx)
-        result = await self._engine.step(self.engine_state, user_text)
+        # Once the flow has ended, Engine.step() raises by contract ("call
+        # already ended") — correct for the text simulator, but live it made
+        # the agent permanently mute for the rest of the call (observed
+        # 2026-07-12: caller asked "Are you still there?" into silence after
+        # a completed booking). Keep conversing gracefully instead.
+        if self.engine_state.done:
+            return await self._post_flow_reply(user_text)
+        # Step on a copy and commit only on completion: the SDK cancels
+        # llm_node mid-await when the caller barges in, and Engine.step()
+        # mutates the passed state in place — a cancelled step would
+        # otherwise leave half-applied history (replies the caller never
+        # heard), which reads back as the agent repeating itself.
+        working = EngineState.from_dict(self.engine_state.to_dict())
+        result = await self._engine.step(working, user_text)
         self.engine_state = result.state
         return result.reply
+
+    async def _post_flow_reply(self, user_text: str) -> str:
+        assert self.engine_state is not None
+        persona = render_template(
+            self._engine.flow.settings.persona_prompt,
+            self.engine_state.variables,
+            tenant_name=self._engine.tenant_name,
+        )
+        system = (
+            f"{persona}\n\nThe booking conversation has already concluded successfully. "
+            "Reply briefly and warmly (one short sentence): answer simple follow-up "
+            "questions, and if the caller is wrapping up or says goodbye, wish them well."
+        )
+        messages = [*self.engine_state.history[-6:], {"role": "user", "content": user_text}]
+        reply = await self._engine.llm.complete(system=system, messages=messages)
+        self.engine_state.history.append({"role": "user", "content": user_text})
+        self.engine_state.history.append({"role": "assistant", "content": reply})
+        return reply
 
     async def tts_node(self, text, model_settings):
         return Agent.default.tts_node(self, _adaptive_tts_stream(self, text), model_settings)
@@ -471,7 +529,7 @@ async def intelzo_agent(ctx: JobContext) -> None:
             # dead air (observed live 2026-07-12; market guidance treats
             # >1.5s gaps as broken). Tighter bounds trade a little
             # cut-off-risk for consistently snappy turns.
-            endpointing={"min_delay": 0.4, "max_delay": 1.5},
+            endpointing={"min_delay": 0.4, "max_delay": 1.2},
         ),
         preemptive_generation=True,
     )

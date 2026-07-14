@@ -31,3 +31,6 @@ build/
 *.tfvars
 !*.tfvars.example
 crash.log
+
+# Local runtime logs (date-rotated, dev-box debugging)
+logs/

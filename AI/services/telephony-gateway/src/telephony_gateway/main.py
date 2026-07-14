@@ -18,6 +18,7 @@ Routes:
 from __future__ import annotations
 
 import logging
+import os
 import uuid
 from urllib.parse import urlencode
 
@@ -31,6 +32,22 @@ from .metrics import active_streams
 from .settings import settings
 
 logger = logging.getLogger("telephony_gateway")
+
+# Same date-rotated local log as AI/agent (set INTELZO_LOG_DIR to enable) —
+# the gateway's view (answer webhooks, stream lifecycles, dropped chunks)
+# is half the story when debugging a call.
+_log_dir = os.environ.get("INTELZO_LOG_DIR", "")
+if _log_dir:
+    from logging.handlers import TimedRotatingFileHandler
+    from pathlib import Path
+
+    Path(_log_dir).mkdir(parents=True, exist_ok=True)
+    _fh = TimedRotatingFileHandler(
+        Path(_log_dir) / "telephony-gateway.log", when="midnight", backupCount=14, encoding="utf-8"
+    )
+    _fh.setLevel(logging.INFO)
+    _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logging.getLogger().addHandler(_fh)
 
 app = FastAPI(title="Intelzo Telephony Gateway")
 

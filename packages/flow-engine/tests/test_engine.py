@@ -130,6 +130,80 @@ async def test_bare_json_after_prose_without_fence_parses_too():
 
 
 @pytest.mark.asyncio
+async def test_turn_system_prompt_mirrors_callers_script():
+    """Tamil (or Devanagari) in the caller's last message must inject an
+    explicit reply-language directive — a static persona rule proved too
+    weak live (models answered native-script Tamil in English, 2026-07-13)."""
+    llm = FakeLLM(
+        responses=[
+            "Opening line.",
+            json.dumps({"reply": "சரி!", "variables": {"customer_name": None}}),
+        ]
+    )
+    engine = Engine(_simple_flow(), llm)
+    started = await engine.start()
+
+    await engine.step(started.state, "அவனுக்கு அஞ்சு வயசு")
+    turn_system = llm.calls[-1]["system"]
+    assert "Write the reply in Tamil" in turn_system
+
+
+@pytest.mark.asyncio
+async def test_language_directive_sticks_through_garbage_script_transcription():
+    """A Tamil conversation must not flip languages because one utterance
+    got transcribed in an unsupported script (observed live 2026-07-13:
+    Tamil speech rendered as Gurmukhi flipped the agent into Punjabi)."""
+    replies = [
+        "Opening line.",
+        json.dumps({"reply": "சரி!", "variables": {"customer_name": None}}),
+        json.dumps({"reply": "சரி!", "variables": {"customer_name": None}}),
+        json.dumps({"reply": "சரி!", "variables": {"customer_name": None}}),
+    ]
+    llm = FakeLLM(responses=replies)
+    engine = Engine(_simple_flow(), llm)
+    started = await engine.start()
+
+    r1 = await engine.step(started.state, "அவனுக்கு அஞ்சு வயசு")
+    r2 = await engine.step(r1.state, "இல்ல, தெரியாது")
+    # Gurmukhi garbage — no vote, Tamil majority must hold.
+    await engine.step(r2.state, "ਖਣੀ ਕਲਾ ਹੈ")
+    turn_system = llm.calls[-1]["system"]
+    assert "Write the reply in Tamil" in turn_system
+
+
+@pytest.mark.asyncio
+async def test_language_directive_drops_on_clear_english_switch():
+    llm = FakeLLM(
+        responses=[
+            "Opening line.",
+            json.dumps({"reply": "சரி!", "variables": {"customer_name": None}}),
+            json.dumps({"reply": "Sure!", "variables": {"customer_name": None}}),
+        ]
+    )
+    engine = Engine(_simple_flow(), llm)
+    started = await engine.start()
+
+    r1 = await engine.step(started.state, "அவனுக்கு அஞ்சு வயசு")
+    await engine.step(r1.state, "can we continue in English please")
+    assert "Write the reply in" not in llm.calls[-1]["system"]
+
+
+@pytest.mark.asyncio
+async def test_turn_system_prompt_has_no_language_directive_for_latin():
+    llm = FakeLLM(
+        responses=[
+            "Opening line.",
+            json.dumps({"reply": "Sure!", "variables": {"customer_name": None}}),
+        ]
+    )
+    engine = Engine(_simple_flow(), llm)
+    started = await engine.start()
+
+    await engine.step(started.state, "he is five years old")
+    assert "Write the reply in" not in llm.calls[-1]["system"]
+
+
+@pytest.mark.asyncio
 async def test_opening_llm_failure_degrades_to_greeting_only():
     """A transient LLM failure on the opening line must never propagate —
     live, it crashed the agent job into dead air before the caller heard

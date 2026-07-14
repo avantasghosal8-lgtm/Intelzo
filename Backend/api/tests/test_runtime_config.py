@@ -49,6 +49,50 @@ async def test_result_is_cached_in_redis(client, seeded_tenant):
     assert cached is not None
 
 
+async def test_workflow_flow_with_edges_survives_the_cache_round_trip(client, seeded_tenant):
+    """FlowEdge's "from" field is aliased (Python keyword) — caching without
+    by_alias wrote "from_", making every cache-HIT fetch of a workflow flow
+    fail validation with a 500 (found live on real PSTN calls, 2026-07-13).
+    The first fetch primes the cache; the second must serve from it."""
+    from sqlalchemy import select
+
+    from app.db import owner_session
+    from app.models import CallFlow
+
+    async with owner_session() as db:
+        result = await db.execute(select(CallFlow).where(CallFlow.id == seeded_tenant.call_flow_id))
+        flow = result.scalar_one()
+        flow.flow_json = {
+            "type": "workflow",
+            "settings": {"persona_prompt": "You are a receptionist."},
+            "variables": [{"name": "customer_name", "description": "Caller's name"}],
+            "nodes": [
+                {"id": "start", "kind": "start", "greeting": "Hi!"},
+                {"id": "collect", "kind": "conversation", "objective": "Get the name.", "collect": ["customer_name"]},
+                {"id": "end", "kind": "end", "closing": "Bye!", "outcome_tag": "done"},
+            ],
+            "edges": [{"from": "start", "to": "collect"}, {"from": "collect", "to": "end"}],
+        }
+        await db.flush()
+    await redis.delete(f"rc:{seeded_tenant.entry_point}")
+
+    params = {"tenant_id": str(seeded_tenant.tenant_id), "entry_point": seeded_tenant.entry_point}
+    first = await client.get("/runtime-config", params=params)
+    assert first.status_code == 200
+    second = await client.get("/runtime-config", params=params)  # cache hit
+    assert second.status_code == 200
+    assert second.json()["flow"]["edges"][0]["from"] == "start"
+
+
+async def test_unreadable_cache_entry_heals_instead_of_500(client, seeded_tenant):
+    await redis.set(f"rc:{seeded_tenant.entry_point}", '{"not": "a runtime config"}', ex=60)
+    resp = await client.get(
+        "/runtime-config",
+        params={"tenant_id": str(seeded_tenant.tenant_id), "entry_point": seeded_tenant.entry_point},
+    )
+    assert resp.status_code == 200  # re-resolved and overwrote the bad entry
+
+
 async def test_unpublished_flow_is_not_resolvable(client, seeded_tenant):
     from sqlalchemy import select
 

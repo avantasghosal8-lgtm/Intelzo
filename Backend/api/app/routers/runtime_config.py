@@ -13,9 +13,11 @@ cross-tenant lookup, same justification.
 
 from __future__ import annotations
 
+import logging
 import uuid
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from .. import billing
@@ -25,6 +27,8 @@ from ..models import CallFlow, Tenant, TelephonyEndpoint, VoiceConfig
 from ..redis_client import redis
 from ..tracing import tracer
 from intelzo_schemas import ProviderConfig, RuntimeConfig
+
+logger = logging.getLogger("runtime_config")
 
 router = APIRouter(tags=["runtime-config"])
 
@@ -38,10 +42,21 @@ async def get_runtime_config(
     with tracer.start_as_current_span("runtime-config") as span:
         cache_key = f"rc:{entry_point}"
         cached = await redis.get(cache_key)
+        cfg = None
         if cached is not None:
+            try:
+                cfg = RuntimeConfig.model_validate_json(cached)
+            except ValidationError:
+                # Self-healing: a cache entry this server can't parse (e.g.
+                # written by an older build with different serialization —
+                # live 2026-07-13: edges cached as "from_" instead of the
+                # "from" alias, 500ing every cache-hit call for 60s) must
+                # act as a miss and get overwritten, never break calls.
+                logger.warning("runtime-config cache entry for %s is unreadable — re-resolving", entry_point)
+                cfg = None
+        if cfg is not None:
             span.set_attribute("cache", "hit")
             runtime_config_cache_lookups_total.labels(result="hit").inc()
-            cfg = RuntimeConfig.model_validate_json(cached)
             if tenant_id is not None and cfg.tenant_id != str(tenant_id):
                 raise HTTPException(status_code=404, detail="unknown entry_point for this tenant_id")
             # Phase 5 (document/Phases/phase-5-usage-billing-and-costs.md §3/§4):
@@ -58,7 +73,12 @@ async def get_runtime_config(
         runtime_config_cache_lookups_total.labels(result="miss").inc()
         cfg = await _resolve(entry_point, tenant_id)
         await billing.check_plan_enforcement(cfg.tenant_id)
-        await redis.set(cache_key, cfg.model_dump_json(), ex=_CACHE_TTL_SECONDS)
+        # by_alias is load-bearing: FlowEdge's "from" field is stored as
+        # `from_` (Python keyword) with an alias — without by_alias the cache
+        # holds "from_", which model_validate_json rejects on the next read
+        # (every cache-hit fetch of a workflow flow 500'd, found live
+        # 2026-07-13 on real PSTN calls).
+        await redis.set(cache_key, cfg.model_dump_json(by_alias=True), ex=_CACHE_TTL_SECONDS)
         return cfg
 
 

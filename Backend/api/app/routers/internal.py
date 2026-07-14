@@ -10,6 +10,7 @@ lookup, and fire-and-forget action dispatch.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -45,6 +46,8 @@ from ..schemas import (
 )
 from .connectors import _dispatch
 from .knowledge_base import _search_kb_chunks
+
+logger = logging.getLogger("internal")
 
 router = APIRouter(prefix="/internal", tags=["internal"], dependencies=[Depends(auth_lib.require_service_token)])
 
@@ -129,6 +132,13 @@ async def update_call(call_id: uuid.UUID, body: InternalCallUpdate) -> None:
             )
             if recording_url:
                 call.recording_s3_key = recording_url
+                logger.info("plivo recording started for call %s", call_id)
+            else:
+                logger.warning(
+                    "plivo recording could not be started for call %s (call_uuid=%s)",
+                    call_id,
+                    call.livekit_room.removeprefix("pstn-"),
+                )
         if call.answered_at and call.ended_at:
             call.duration_seconds = int((call.ended_at - call.answered_at).total_seconds())
             # Phase 5 (document/Phases/phase-5-usage-billing-and-costs.md §6

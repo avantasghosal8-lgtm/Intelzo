@@ -58,6 +58,30 @@ async def create_pstn_room(
         await lk.room.create_room(lk_api.CreateRoomRequest(name=room_name, metadata=json.dumps(metadata)))
 
 
+class MulawChunker:
+    """Accumulates μ-law bytes and emits fixed-size chunks. 1600 bytes =
+    200ms at 8kHz μ-law (1 byte/sample)."""
+
+    def __init__(self, chunk_bytes: int = 1600) -> None:
+        self._chunk_bytes = chunk_bytes
+        self._buffer = bytearray()
+
+    def add(self, data: bytes) -> list[bytes]:
+        self._buffer.extend(data)
+        chunks: list[bytes] = []
+        while len(self._buffer) >= self._chunk_bytes:
+            chunks.append(bytes(self._buffer[: self._chunk_bytes]))
+            del self._buffer[: self._chunk_bytes]
+        return chunks
+
+    def flush(self) -> bytes | None:
+        if not self._buffer:
+            return None
+        tail = bytes(self._buffer)
+        self._buffer.clear()
+        return tail
+
+
 class RoomBridge:
     """One instance per active PSTN call. `on_agent_audio` is called with
     μ-law/8kHz bytes any time the agent's track produces a frame — the
@@ -116,15 +140,35 @@ class RoomBridge:
         self._agent_audio_task = asyncio.create_task(self._pump_agent_audio(track))
 
     async def _pump_agent_audio(self, track: rtc.Track) -> None:
-        """Agent's audio (PCM16, 48kHz) -> PSTN (μ-law, 8kHz) -> callback."""
+        """Agent's audio (PCM16, 48kHz) -> PSTN (μ-law, 8kHz) -> callback.
+
+        Chunked to ~200ms per playAudio message rather than one message per
+        10ms LiveKit frame: ~100 msgs/s of JSON+base64 over a (possibly
+        tunneled) WebSocket breaks up audibly under any network jitter —
+        callers heard the voice stuttering (live, 2026-07-13, alongside
+        asyncio "socket.send() raised exception" warnings). 200ms of extra
+        buffering is imperceptible next to the ~1s TTS time-to-first-byte.
+        A failed send drops that chunk and keeps pumping — one bad write
+        must not silence the rest of the call."""
         stream = rtc.AudioStream(track, sample_rate=_LIVEKIT_SAMPLE_RATE, num_channels=1)
+        chunker = MulawChunker()
         try:
             async for event in stream:
                 frame = event.frame
                 pcm16_8k = audio_codec.downsample_pcm16(bytes(frame.data), _RESAMPLE_FACTOR)
                 mulaw = audio_codec.pcm16_to_ulaw_bytes(pcm16_8k)
-                await self._on_agent_audio(mulaw)
+                for chunk in chunker.add(mulaw):
+                    await self._send_chunk(chunk)
         except asyncio.CancelledError:
             pass
         finally:
+            tail = chunker.flush()
+            if tail:
+                await self._send_chunk(tail)
             await stream.aclose()
+
+    async def _send_chunk(self, chunk: bytes) -> None:
+        try:
+            await self._on_agent_audio(chunk)
+        except Exception:  # noqa: BLE001 - drop this chunk, keep the call alive
+            logger.warning("dropping one agent-audio chunk (send failed)")
