@@ -6,6 +6,33 @@ they come up. Move items to **Done** with a date instead of deleting them.
 
 ## Pending
 
+- [ ] **Post-call notifications: activate the two delivery channels** — the
+      "after every call, email + SMS the academy with all details" feature is
+      built and verified firing end-to-end (automations `Post-call report —
+      email/SMS` on the demo tenant; templates carry caller/time/duration/
+      outcome/sentiment/summary + captured booking fields; every attempt is
+      recorded as an ActionRun on the call). Both channels are blocked on
+      user-side account steps: (1) **email** — connector "Academy email
+      notifications" (smtp.gmail.com as webdzotech@gmail.com) has a
+      placeholder password; needs a Gmail App Password (Google Account →
+      Security → 2-Step Verification → App passwords), then update the
+      connector's credentials in portal Settings → Connectors; (2) **SMS** —
+      Plivo returned "Geo-permission to the destination country is not
+      enabled"; enable India messaging in Plivo Console → Messaging → Geo
+      Permissions, and note India SMS formally needs DLT registration
+      (multi-week, already tracked under Telephony below) — WhatsApp via
+      Meta Business API is the better India "message" channel once a Meta
+      account exists. Added 2026-07-16.
+
+- [ ] **Post-call notifications: empty capture fields render as raw
+      `{{child_name}}`-style placeholders** — on calls that end before any
+      booking detail was collected, the notification templates show the
+      un-rendered `{{...}}` tokens instead of a "—"; `render_template`
+      leaves unknown variables as-is by design. Cosmetic; fix would be
+      defaulting a flow's declared-but-uncaptured variables to a dash when
+      building automation variables in
+      `internal.py::_run_automations_for_call`. Added 2026-07-16.
+
 - [ ] **Phase 8: SQL Server / Oracle / MongoDB database connector providers** —
       only Postgres (asyncpg) and MySQL (aiomysql, live-verified against a real
       MySQL 8 container this session) shipped; `db_connector_adapters._PROVIDER_HANDLERS`

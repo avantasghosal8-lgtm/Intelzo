@@ -8,12 +8,14 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import auth as auth_lib
 from ..audit import record_audit_event
-from ..models import Tenant
+from ..models import Tenant, TelephonyEndpoint
 from ..schemas import TenantOut, TenantUpdateIn
+from .runtime_config import invalidate_runtime_config_cache
 
 router = APIRouter(tags=["tenant"])
 
@@ -43,6 +45,15 @@ async def update_tenant(
         setattr(tenant, field, value)
     await db.flush()
     await db.refresh(tenant)
+    if "holidays" in changed_fields or "name" in changed_fields:
+        # Both are baked into resolved runtime configs (holiday notice /
+        # {{tenant_name}} templating) — flush every endpoint's cache entry
+        # so the very next call uses the new values, not up-to-60s-stale ones.
+        eps = await db.execute(
+            select(TelephonyEndpoint).where(TelephonyEndpoint.tenant_id == tenant.id)
+        )
+        for ep in eps.scalars().all():
+            await invalidate_runtime_config_cache(ep.address)
     # embed_allowed_origins changing affects whether POST /embed-tokens
     # accepts a given Origin, but that check happens live against the DB
     # (not cached), so nothing else to invalidate here — unlike

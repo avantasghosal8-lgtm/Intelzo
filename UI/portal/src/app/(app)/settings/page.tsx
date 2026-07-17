@@ -1,6 +1,6 @@
 "use client";
 
-import { Globe, KeyRound, Phone, Plug, ScrollText, ShieldCheck, UserCog, Zap } from "lucide-react";
+import { CalendarOff, Globe, KeyRound, Phone, Plug, ScrollText, ShieldCheck, UserCog, Zap } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 
@@ -11,6 +11,7 @@ import { AuditLogTable } from "@/components/settings/audit-log-table";
 import { AutomationsTable } from "@/components/settings/automations-table";
 import { ConnectorsTable } from "@/components/settings/connectors-table";
 import { DomainAllowlistForm } from "@/components/settings/domain-allowlist-form";
+import { HolidaysForm } from "@/components/settings/holidays-form";
 import { PhoneNumbersTable } from "@/components/settings/phone-numbers-table";
 import { TenantProfileForm } from "@/components/settings/tenant-profile-form";
 import { UsersTable } from "@/components/settings/users-table";
@@ -58,6 +59,9 @@ function SettingsTabs() {
             <Phone data-icon="inline-start" /> Phone numbers
           </TabsTrigger>
         )}
+        <TabsTrigger value="holidays">
+          <CalendarOff data-icon="inline-start" /> Holidays
+        </TabsTrigger>
         <TabsTrigger value="connectors">
           <Plug data-icon="inline-start" /> Connectors
         </TabsTrigger>
@@ -89,6 +93,9 @@ function SettingsTabs() {
           <PhoneNumbersTable />
         </TabsContent>
       )}
+      <TabsContent value="holidays" className="pt-4">
+        <HolidaysForm />
+      </TabsContent>
       <TabsContent value="connectors" className="pt-4">
         <ConnectorsTable />
       </TabsContent>

@@ -312,12 +312,18 @@ export interface UsageSummary {
   plan_minutes_usage_pct: number | null;
 }
 
+export interface TenantHolidays {
+  weekly: string[];
+  dates: string[];
+}
+
 export interface Tenant {
   id: string;
   name: string;
   slug: string;
   status: string;
   embed_allowed_origins: string[];
+  holidays: TenantHolidays;
   created_at: string;
 }
 

@@ -7,10 +7,10 @@ by the /runtime-config resolver, not a generic CRUD shape.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from intelzo_schemas import FlowVariable
 
@@ -333,6 +333,37 @@ class UsageSummaryOut(BaseModel):
     plan_minutes_usage_pct: float | None
 
 
+_WEEKDAY_CODES = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}
+
+
+class TenantHolidays(BaseModel):
+    """Days the AI receptionist must not book into: recurring weekly
+    closures (mon..sun codes, matching flow day options) plus specific ISO
+    dates (festivals, one-off closures)."""
+
+    model_config = ConfigDict(extra="forbid")
+    weekly: list[str] = Field(default_factory=list)
+    dates: list[str] = Field(default_factory=list)
+
+    @field_validator("weekly")
+    @classmethod
+    def _valid_weekdays(cls, v: list[str]) -> list[str]:
+        bad = [d for d in v if d not in _WEEKDAY_CODES]
+        if bad:
+            raise ValueError(f"unknown weekday code(s): {bad} — use mon..sun")
+        return v
+
+    @field_validator("dates")
+    @classmethod
+    def _valid_dates(cls, v: list[str]) -> list[str]:
+        for d in v:
+            try:
+                date.fromisoformat(d)
+            except ValueError as exc:
+                raise ValueError(f"'{d}' is not a valid YYYY-MM-DD date") from exc
+        return v
+
+
 class TenantOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
@@ -340,12 +371,14 @@ class TenantOut(BaseModel):
     slug: str
     status: str
     embed_allowed_origins: list[str]
+    holidays: TenantHolidays = Field(default_factory=TenantHolidays)
     created_at: datetime
 
 
 class TenantUpdateIn(BaseModel):
     name: str | None = None
     embed_allowed_origins: list[str] | None = None
+    holidays: TenantHolidays | None = None
 
 
 class UserOut(BaseModel):

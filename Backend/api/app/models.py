@@ -49,6 +49,14 @@ class Tenant(Base):
     # Intelligence search and deleting them is a product decision, not just
     # an engineering one, so that half is deliberately not built yet.
     recording_retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=90)
+    # Holidays the AI must not book into (2026-07-17): {"weekly": ["sun", ...],
+    # "dates": ["2026-08-15", ...]} — weekly uses the same mon..sun codes as
+    # FlowVariable day options; dates are ISO YYYY-MM-DD. Injected into every
+    # call's persona as a plain-language notice (see
+    # routers/runtime_config.py::build_holiday_notice) rather than threaded
+    # through RuntimeConfig as a new field — the agent contract stays
+    # unchanged, same pattern as Forms copying into flow variables.
+    holidays: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

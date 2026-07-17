@@ -32,7 +32,7 @@ from ..schemas import (
 from ..settings import settings
 from .connectors import _dispatch
 from .knowledge_base import _search_kb_chunks
-from .runtime_config import invalidate_runtime_config_cache
+from .runtime_config import _with_holiday_notice, invalidate_runtime_config_cache
 
 router = APIRouter(prefix="/call-flows", tags=["call-flows"])
 
@@ -311,8 +311,12 @@ async def simulate_call_flow(
             raise HTTPException(status_code=501, detail="Sarvam LLM is not configured for this deployment")
         llm_client = SarvamLLM()
 
-    flow = WorkflowFlowConfig.model_validate(cf.flow_json)
     tenant = await db.get(Tenant, uuid.UUID(user.tenant_id))
+    # Same holiday-notice injection the live resolver applies — the
+    # simulator's whole promise is that a portal preview matches a call.
+    flow = WorkflowFlowConfig.model_validate(
+        _with_holiday_notice(cf.flow_json, tenant.holidays if tenant else {})
+    )
     engine = Engine(
         flow,
         llm_client,

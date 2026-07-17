@@ -96,16 +96,31 @@ def _caller_language_directive(state: EngineState) -> str:
     if len(newest) >= 12 and all(ord(ch) < 0x0900 for ch in newest):
         return ""
     counts: dict[str, int] = {}
+    raw_counts: dict[str, int] = {}
+    message_hits: dict[str, int] = {}
     for weight, content in ((2 if i == len(recent_user) - 1 else 1, c) for i, c in enumerate(recent_user)):
+        seen_in_message: set[str] = set()
         for ch in content:
             cp = ord(ch)
             for (lo, hi), language in _SCRIPT_LANGUAGES:
                 if lo <= cp <= hi:
                     counts[language] = counts.get(language, 0) + weight
+                    raw_counts[language] = raw_counts.get(language, 0) + 1
+                    seen_in_message.add(language)
                     break
+        for language in seen_in_message:
+            message_hits[language] = message_hits.get(language, 0) + 1
     if not counts:
         return ""
     language = max(counts, key=lambda k: counts[k])
+    # Evidence threshold (on raw, unweighted counts): direct a language only
+    # if it appears in 2+ recent caller turns, or one substantial turn (a
+    # real sentence, ≥15 script chars). A lone short blip in a script —
+    # e.g. Marathi-tagged "बरोबर आहे" mid-English-call (live 2026-07-17) —
+    # must not flip the reply language; with no directive the persona's
+    # stickiness rules govern.
+    if message_hits.get(language, 0) < 2 and raw_counts.get(language, 0) < 15:
+        return ""
     return (
         f"\n\nIMPORTANT: this conversation is in {language}. Write the reply in "
         f"{language}, in {language} script — even if the caller's latest message "
@@ -784,9 +799,27 @@ class Engine:
         persona = self._persona(state)
         if node.collect:
             fields = ", ".join(self._collect_field_hint(c) for c in node.collect)
+            # The model only ever sees the last N history messages — on a
+            # long intake (9 fields ≈ 15+ messages) the earliest answers
+            # slide out of that window, and without the state summary below
+            # the model re-asks them from scratch (live 2026-07-17: agent
+            # collected 7 details flawlessly, then restarted at "could I get
+            # your name please?"). The engine's variables dict is the source
+            # of truth; showing it to the model each turn makes re-asking a
+            # prompt violation instead of an inevitability.
+            collected = {k: v for k, v in state.variables.items() if k in node.collect}
+            missing = [c for c in node.collect if c not in collected]
+            progress = (
+                "ALREADY COLLECTED (never ask for these again): "
+                + (json.dumps(collected, ensure_ascii=False) if collected else "none yet")
+                + ". STILL NEEDED (ask for these, one at a time): "
+                + (", ".join(missing) if missing else "nothing — wrap up")
+                + "."
+            )
             system = (
                 f"{persona}\n\nCurrent objective: {node.objective}. You are trying to collect "
                 f"these details from the caller: {', '.join(node.collect)}.\n"
+                f"{progress}\n"
                 "If a detail you asked for was not understood, briefly acknowledge you may "
                 "have misheard and rephrase the question differently — never repeat the "
                 "same wording twice.\n\n"

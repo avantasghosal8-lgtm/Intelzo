@@ -329,6 +329,11 @@ async def _run_automations_for_call(
         "call_summary": analysis.summary if analysis else "",
         "sentiment": analysis.sentiment if analysis else "",
         "goal_reason": analysis.goal_reason or "" if analysis else "",
+        # Post-call notification details (2026-07-16): enough context for a
+        # "new enquiry" email/SMS to the business without opening the portal.
+        "call_outcome": call.outcome or "",
+        "call_duration_seconds": call.duration_seconds if call.duration_seconds is not None else "",
+        "call_started_at": call.started_at.strftime("%d %b %Y, %I:%M %p UTC") if call.started_at else "",
     }
 
     for automation in automations:

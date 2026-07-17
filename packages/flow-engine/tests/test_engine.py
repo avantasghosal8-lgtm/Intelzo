@@ -149,7 +149,66 @@ async def test_turn_system_prompt_mirrors_callers_script():
 
 
 @pytest.mark.asyncio
-async def test_language_directive_sticks_through_garbage_script_transcription():
+async def test_turn_prompt_lists_collected_and_missing_fields():
+    """On long intakes the earliest answers slide out of the history window
+    the model sees — without the ALREADY COLLECTED summary it re-asks them
+    from scratch (live 2026-07-17: 7 details collected flawlessly, then
+    'could I get your name please?' restarted the interview)."""
+    flow = _simple_flow(
+        variables=[
+            {"name": "customer_name", "description": "Caller's name"},
+            {"name": "age", "type": "number", "description": "Age"},
+        ],
+        nodes=[
+            {"id": "start", "kind": "start", "greeting": "Hi!"},
+            {
+                "id": "collect",
+                "kind": "conversation",
+                "objective": "Get name and age.",
+                "collect": ["customer_name", "age"],
+            },
+            {"id": "end", "kind": "end", "closing": "Bye!", "outcome_tag": "done"},
+        ],
+    )
+    llm = FakeLLM(
+        responses=[
+            "Opening line.",
+            json.dumps({"reply": "And the age?", "variables": {"customer_name": "Arjun", "age": None}}),
+            json.dumps({"reply": "Got it!", "variables": {"age": 8}}),
+        ]
+    )
+    engine = Engine(flow, llm)
+    started = await engine.start()
+
+    r1 = await engine.step(started.state, "I'm Arjun")
+    assert r1.state.variables["customer_name"] == "Arjun"
+    await engine.step(r1.state, "he is eight")
+    turn_system = llm.calls[-1]["system"]
+    assert "ALREADY COLLECTED" in turn_system
+    assert '"customer_name": "Arjun"' in turn_system
+    assert "STILL NEEDED" in turn_system
+    assert "age" in turn_system.split("STILL NEEDED")[1]
+
+
+@pytest.mark.asyncio
+async def test_language_directive_ignores_single_short_blip_in_new_script():
+    """A lone short Devanagari-tagged utterance mid-English-call (live
+    2026-07-17: Marathi 'बरोबर आहे' flipped the agent into Hindi) must not
+    produce a language directive."""
+    llm = FakeLLM(
+        responses=[
+            "Opening line.",
+            json.dumps({"reply": "ok", "variables": {"customer_name": None}}),
+            json.dumps({"reply": "ok", "variables": {"customer_name": None}}),
+            json.dumps({"reply": "ok", "variables": {"customer_name": None}}),
+        ]
+    )
+    engine = Engine(_simple_flow(), llm)
+    started = await engine.start()
+    r1 = await engine.step(started.state, "My name is D")
+    r2 = await engine.step(r1.state, "my son's name is")
+    await engine.step(r2.state, "बरोबर आहे.")
+    assert "Write the reply in" not in llm.calls[-1]["system"]
     """A Tamil conversation must not flip languages because one utterance
     got transcribed in an unsupported script (observed live 2026-07-13:
     Tamil speech rendered as Gurmukhi flipped the agent into Punjabi)."""

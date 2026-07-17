@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import ValidationError
@@ -127,6 +128,9 @@ async def _resolve(entry_point: str, tenant_id: uuid.UUID | None) -> RuntimeConf
         # No manual field-allowlisting needed anymore (the old
         # `_flow_config_fields` helper silently dropped tools/handoff and
         # would have dropped an entire workflow flow's nodes/edges too).
+        flow_json = _with_holiday_notice(
+            call_flow.flow_json, tenant.holidays if tenant else {}
+        )
         return RuntimeConfig(
             tenant_id=str(tenant_id),
             endpoint_id=str(endpoint.id),
@@ -136,5 +140,51 @@ async def _resolve(entry_point: str, tenant_id: uuid.UUID | None) -> RuntimeConf
             stt=ProviderConfig(provider=voice_config.stt_provider, params=voice_config.stt_params),
             llm=ProviderConfig(provider=voice_config.llm_provider, params=voice_config.llm_params),
             tts=ProviderConfig(provider=voice_config.tts_provider, params=voice_config.tts_params),
-            flow=call_flow.flow_json,
+            flow=flow_json,
         )
+
+
+_WEEKDAY_NAMES = {
+    "mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday",
+    "fri": "Friday", "sat": "Saturday", "sun": "Sunday",
+}
+
+
+def build_holiday_notice(holidays: dict) -> str:
+    """Plain-language closure notice appended to a flow's persona/system
+    prompt — includes today's date so the model can reason about which
+    concrete dates fall on closed weekdays. Empty string when the tenant
+    has no holidays configured (prompt byte-identical to before the
+    feature). Tenant-level setting injected at resolve time, deliberately
+    NOT a RuntimeConfig field — the agent contract stays unchanged."""
+    weekly = holidays.get("weekly") or []
+    dates = holidays.get("dates") or []
+    if not weekly and not dates:
+        return ""
+    today = datetime.now(UTC)
+    parts = []
+    if weekly:
+        parts.append("every " + " and ".join(_WEEKDAY_NAMES.get(d, d) for d in weekly))
+    if dates:
+        parts.append("on these specific dates: " + ", ".join(sorted(dates)))
+    return (
+        f"\n\nHOLIDAYS — today is {today.strftime('%A, %d %B %Y')}. The business is closed "
+        + " and also ".join(parts)
+        + ". Never book, promise, or suggest a class or appointment on a closed day or "
+        "date. If the caller asks for one, tell them warmly that it's a holiday and "
+        "offer the nearest open day as an alternative."
+    )
+
+
+def _with_holiday_notice(flow_json: dict, holidays: dict) -> dict:
+    notice = build_holiday_notice(holidays or {})
+    if not notice:
+        return flow_json
+    flow_json = dict(flow_json)  # shallow copies — never mutate the ORM row's dict
+    if flow_json.get("type") == "workflow":
+        settings_json = dict(flow_json.get("settings") or {})
+        settings_json["persona_prompt"] = (settings_json.get("persona_prompt") or "") + notice
+        flow_json["settings"] = settings_json
+    else:
+        flow_json["system_prompt"] = (flow_json.get("system_prompt") or "") + notice
+    return flow_json
