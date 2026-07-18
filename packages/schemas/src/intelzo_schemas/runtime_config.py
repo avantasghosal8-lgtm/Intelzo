@@ -257,6 +257,12 @@ class WorkflowSettings(BaseModel):
     # Consumed by Phase 3.5's goal-scoring, not by the engine itself — carried
     # here now so flows authored in 3.2 don't need a later migration.
     success_criteria: str = ""
+    # Ambient knowledge grounding (2026-07-17): KB collection ids searched on
+    # *every* conversation turn with the caller's own words, so questions
+    # asked mid-intake ("who are the coaches?") get grounded answers without
+    # routing through a dedicated Knowledge node. Empty (the default, and
+    # every pre-existing flow) = no per-turn search, byte-identical behavior.
+    knowledge_collections: list[str] = Field(default_factory=list)
 
 
 class WorkflowFlowConfig(BaseModel):

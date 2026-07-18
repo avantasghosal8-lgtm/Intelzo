@@ -149,6 +149,45 @@ async def test_turn_system_prompt_mirrors_callers_script():
 
 
 @pytest.mark.asyncio
+async def test_ambient_knowledge_grounds_conversation_turns():
+    """A flow with settings.knowledge_collections searches the KB with the
+    caller's own words on every conversation turn — mid-intake questions
+    get grounded answers without routing through a Knowledge node."""
+    flow = _simple_flow(
+        settings={"persona_prompt": "You are Riya.", "knowledge_collections": ["coll-1"]}
+    )
+    searcher = FakeKnowledgeSearcher(results=["Group batches are Rs 2000 per month (8 classes)."])
+    llm = FakeLLM(
+        responses=[
+            "Opening line.",
+            json.dumps({"reply": "It's Rs 2000 a month!", "variables": {"customer_name": None}}),
+        ]
+    )
+    engine = Engine(flow, llm, knowledge_searcher=searcher)
+    started = await engine.start()
+
+    await engine.step(started.state, "what are the monthly fees?")
+    turn_system = llm.calls[-1]["system"]
+    assert "BUSINESS INFORMATION" in turn_system
+    assert "Rs 2000 per month" in turn_system
+    assert searcher.calls[-1]["query"] == "what are the monthly fees?"
+    assert searcher.calls[-1]["collections"] == ["coll-1"]
+
+
+@pytest.mark.asyncio
+async def test_no_ambient_knowledge_without_collections():
+    llm = FakeLLM(
+        responses=["Opening line.", json.dumps({"reply": "ok", "variables": {"customer_name": None}})]
+    )
+    searcher = FakeKnowledgeSearcher(results=["should never appear"])
+    engine = Engine(_simple_flow(), llm, knowledge_searcher=searcher)
+    started = await engine.start()
+    await engine.step(started.state, "what are the fees?")
+    assert "BUSINESS INFORMATION" not in llm.calls[-1]["system"]
+    assert searcher.calls == []
+
+
+@pytest.mark.asyncio
 async def test_turn_prompt_lists_collected_and_missing_fields():
     """On long intakes the earliest answers slide out of the history window
     the model sees — without the ALREADY COLLECTED summary it re-asks them

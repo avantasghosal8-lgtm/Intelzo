@@ -795,6 +795,35 @@ class Engine:
             self.flow.settings.persona_prompt, state.variables, tenant_name=self.tenant_name
         )
 
+    async def _ambient_knowledge(self, state: EngineState) -> str:
+        """Per-turn KB grounding for conversation nodes (2026-07-17): search
+        the flow's `settings.knowledge_collections` with the caller's last
+        message so mid-intake questions ("who are the coaches?", "what are
+        the fees?") get answers grounded in the tenant's own documents, not
+        just the persona's quick facts. Fail-soft and empty-safe: no
+        searcher, no collections, no user turn, or a search error all mean
+        no extra prompt text — never a broken turn."""
+        collections = self.flow.settings.knowledge_collections
+        if not collections or self.knowledge_searcher is None:
+            return ""
+        last_user = next((m for m in reversed(state.history) if m.get("role") == "user"), None)
+        if last_user is None or not last_user.get("content", "").strip():
+            return ""
+        try:
+            chunks = await self.knowledge_searcher.search(
+                collections=collections, query=last_user["content"]
+            )
+        except Exception:  # noqa: BLE001 - grounding is best-effort decoration
+            return ""
+        if not chunks:
+            return ""
+        joined = "\n---\n".join(chunks[:3])
+        return (
+            "\n\nBUSINESS INFORMATION (from the business's own documents — answer the "
+            "caller's questions from this when relevant, then continue the conversation; "
+            "never invent details beyond it):\n" + joined
+        )
+
     async def _llm_turn(self, node: ConversationNode, state: EngineState) -> tuple[str, dict[str, Any]]:
         persona = self._persona(state)
         if node.collect:
@@ -833,6 +862,7 @@ class Engine:
                 "Reply with strict JSON only — no markdown fences, no text before or "
                 'after the JSON object: {"reply": "<what you say to the caller>"}'
             )
+        system += await self._ambient_knowledge(state)
         system += _caller_language_directive(state)
         raw = await self.llm.complete(system=self._system_with_knowledge(system, state), messages=state.history[-10:])
         return self._parse_turn_json(raw, node.collect)
